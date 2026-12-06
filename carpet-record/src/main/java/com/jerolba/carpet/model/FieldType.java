@@ -21,7 +21,7 @@ public sealed interface FieldType
         UuidType, BigDecimalType, LocalDateType, LocalTimeType,
         LocalDateTimeType, InstantType, GeometryType, VariantType,
         CollectionType, ListType, SetType, MapType,
-        WriteRecordModelType {
+        WriteRecordModelType, ReadRecordModelType {
 
     boolean isNotNull();
 

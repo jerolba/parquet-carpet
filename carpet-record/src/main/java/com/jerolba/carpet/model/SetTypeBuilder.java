@@ -15,6 +15,8 @@
  */
 package com.jerolba.carpet.model;
 
+import java.util.Set;
+
 public class SetTypeBuilder {
 
     private final boolean notNull;
@@ -38,7 +40,7 @@ public class SetTypeBuilder {
     }
 
     public SetType ofType(FieldType type) {
-        return new SetType(notNull, fieldId, type);
+        return new SetType(notNull, fieldId, type, Set.class);
     }
 
 }

@@ -30,6 +30,7 @@ import org.apache.parquet.io.InputFile;
 
 import com.jerolba.carpet.impl.read.ParquetRecordIterator;
 import com.jerolba.carpet.io.FileSystemInputFile;
+import com.jerolba.carpet.model.ReadRecordModelType;
 
 /**
  * CarpetReader wraps the creation of CarpetParquetReader CarpetReader is an
@@ -68,6 +69,15 @@ public class CarpetReader<T> implements Iterable<T> {
 
     private CarpetReader(Builder<T> builder) {
         this.builder = builder;
+    }
+
+    public CarpetReader<T> withReadRecordModel(ReadRecordModelType<T> readModel) {
+        return withReadRecordModel((readClass, schema, config) -> readModel);
+    }
+
+    public CarpetReader<T> withReadRecordModel(ReadModelFactory<T> readModel) {
+        builder.withReadRecordModel(readModel);
+        return this;
     }
 
     /**

@@ -19,4 +19,20 @@ public sealed interface CollectionType extends FieldType permits ListType, SetTy
 
     FieldType type();
 
+    /**
+     * Configures the implementation class for this collection type. This is used to
+     * specify the concrete class that will be used to instantiate the collection
+     * deserializing the type.
+     *
+     * If not specified, the default implementation will be used, which is
+     * {@code java.util.ArrayList} for lists and {@code java.util.HashSet} for sets.
+     * This is useful when you want to use a specific implementation of a collection
+     * type, such as {@code java.util.LinkedList}, {@code java.util.TreeSet} or a
+     * custom collection class that implements the required interface and defines an
+     * empty constructor.
+     *
+     * @return the class of the collection implementation.
+     */
+    Class<?> implementation();
+
 }

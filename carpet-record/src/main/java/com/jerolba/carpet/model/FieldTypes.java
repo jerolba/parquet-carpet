@@ -15,6 +15,8 @@
  */
 package com.jerolba.carpet.model;
 
+import java.util.function.Function;
+
 public class FieldTypes {
 
     public static final BooleanType BOOLEAN = new BooleanType(false, null);
@@ -41,6 +43,23 @@ public class FieldTypes {
 
     public static <T> WriteRecordModelType<T> writeRecordModel(Class<T> entityClass) {
         return WriteRecordModelType.writeRecordModel(entityClass);
+    }
+
+    public static <T> ReadRecordModelTypeBuilder<T> readRecordModel(Class<T> entityClass) {
+        return new ReadRecordModelTypeBuilder<>(entityClass);
+    }
+
+    /**
+     * Returns a cached constructor function that instantiates the record using its
+     * canonical constructor and unboxes primitive arguments. Useful as an explicit
+     * constructor for {@link ReadRecordModelTypeBuilder#valueObjectType(Function)}.
+     *
+     * @param <T>         the record type
+     * @param entityClass the record class
+     * @return a function that creates instances from the field values
+     */
+    public static <T> Function<Object[], T> canonicalConstructor(Class<T> entityClass) {
+        return CanonicalConstructor.of(entityClass);
     }
 
     private FieldTypes() {

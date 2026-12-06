@@ -16,21 +16,33 @@
 package com.jerolba.carpet.model;
 
 import java.util.Collection;
+import java.util.List;
 
-public record ListType(boolean isNotNull, Integer fieldId, FieldType type) implements FieldType, CollectionType {
+public record ListType(boolean isNotNull, Integer fieldId, FieldType type, Class<?> implementation)
+        implements FieldType, CollectionType {
 
     public ListType {
         if (type == null) {
             throw new IllegalArgumentException("List type can not be null");
         }
+        CollectionImplementationValidator.requireListImplementation(implementation);
     }
 
     public ListType notNull() {
-        return new ListType(true, fieldId, type);
+        return new ListType(true, fieldId, type, implementation);
     }
 
     public ListType fieldId(Integer fieldId) {
-        return new ListType(isNotNull, fieldId, type);
+        return new ListType(isNotNull, fieldId, type, implementation);
+    }
+
+    /**
+     * Sets the concrete {@link List} class used to instantiate the collection
+     * when reading. It must be a public, concrete class with a public no-arg
+     * constructor.
+     */
+    public <T extends List<?>> ListType implementedBy(Class<T> implementation) {
+        return new ListType(isNotNull, fieldId, type, implementation);
     }
 
     @Override
