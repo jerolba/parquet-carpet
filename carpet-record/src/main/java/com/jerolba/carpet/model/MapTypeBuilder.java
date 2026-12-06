@@ -15,6 +15,8 @@
  */
 package com.jerolba.carpet.model;
 
+import java.util.Map;
+
 public class MapTypeBuilder {
 
     private final boolean notNull;
@@ -38,7 +40,7 @@ public class MapTypeBuilder {
     }
 
     public MapType ofTypes(FieldType keyType, FieldType valueType) {
-        return new MapType(notNull, fieldId, keyType, valueType);
+        return new MapType(notNull, fieldId, keyType, valueType, Map.class);
     }
 
 }

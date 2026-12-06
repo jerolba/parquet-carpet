@@ -44,6 +44,7 @@ import org.apache.parquet.schema.Type.Repetition;
 import com.jerolba.carpet.CarpetMissingColumnException;
 import com.jerolba.carpet.RecordTypeConversionException;
 import com.jerolba.carpet.impl.JavaType;
+import com.jerolba.carpet.model.FieldType;
 
 public class SchemaValidation {
 
@@ -136,6 +137,10 @@ public class SchemaValidation {
         return true;
     }
 
+    public boolean validateNullability(Type parquetType, FieldType fieldType, Class<?> classHolder) {
+        return validateNullability(parquetType, fieldType, parquetType.getName(), classHolder.getName());
+    }
+
     /**
      * A DECIMAL without scale stored as INT32 or INT64 has the same value as the
      * integer, so it can be read as any type an integer can be read.
@@ -143,6 +148,30 @@ public class SchemaValidation {
     private static boolean isIntegerDecimal(PrimitiveType primitiveType, DecimalLogicalTypeAnnotation decimal) {
         PrimitiveTypeName name = primitiveType.getPrimitiveTypeName();
         return decimal.getScale() == 0 && (name == PrimitiveTypeName.INT32 || name == PrimitiveTypeName.INT64);
+    }
+
+    /**
+     * Fails when {@code failOnNullForPrimitives} is enabled and the read model
+     * declares {@code parquetType} as not null, but the column is optional.
+     *
+     * @param parquetType the column, or the list element or map key/value, to check
+     * @param fieldType   the read model type mapped to it
+     * @param columnPath  the name used in the error message to identify it
+     * @param classHolder the name of the class that holds the field
+     * @return true when the column is valid
+     */
+    public boolean validateNullability(Type parquetType, FieldType fieldType, String columnPath,
+            String classHolder) {
+        if (failOnNullForPrimitives) {
+            boolean isNotNull = fieldType.isNotNull();
+            if (isNotNull && parquetType.getRepetition() == Repetition.OPTIONAL) {
+                Class<?> type = fieldType.getClassType();
+                throw new RecordTypeConversionException(
+                        "\"" + columnPath + "\" (" + type.getName() + ") on class \""
+                                + classHolder + "\" can not be null");
+            }
+        }
+        return true;
     }
 
     private boolean validInt32Source(JavaType type) {

@@ -90,6 +90,7 @@ public final class WriteRecordModelType<T> implements FieldType {
         if (indexedFields.containsKey(parquetFieldName)) {
             throw new IllegalArgumentException(parquetFieldName + " already defined");
         }
+        validateNestedWriteRecordType(type);
         addUsedFieldId(type);
         var field = new FunctionFieldInfo<>(parquetFieldName, type, accessor);
         fields.add(field);
@@ -200,6 +201,19 @@ public final class WriteRecordModelType<T> implements FieldType {
                 accessor instanceof ToFloatFunction<?> ||
                 accessor instanceof ToDoubleFunction<?>)) {
             throw new IllegalArgumentException("Accessor must be a primitive function");
+        }
+    }
+
+    private void validateNestedWriteRecordType(FieldType type) {
+        if (type instanceof ReadRecordModelType) {
+            throw new IllegalArgumentException(
+                    "Can not declare a ReadRecordModelType as a field of WriteRecordModelType");
+        }
+        if (type instanceof CollectionType coll) {
+            validateNestedWriteRecordType(coll.type());
+        } else if (type instanceof MapType map) {
+            validateNestedWriteRecordType(map.keyType());
+            validateNestedWriteRecordType(map.valueType());
         }
     }
 }

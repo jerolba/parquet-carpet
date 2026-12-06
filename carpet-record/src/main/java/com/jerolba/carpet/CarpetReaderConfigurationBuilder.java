@@ -27,6 +27,7 @@ import org.apache.parquet.hadoop.ParquetReader;
 import org.apache.parquet.io.InputFile;
 
 import com.jerolba.carpet.io.FileSystemInputFile;
+import com.jerolba.carpet.model.ReadRecordModelType;
 
 /**
  * <p>
@@ -114,6 +115,16 @@ public abstract class CarpetReaderConfigurationBuilder<T, SELF extends CarpetRea
      */
     public Class<T> getRecordClass() {
         return this.builder.getRecordClass();
+    }
+
+    public SELF withReadRecordModel(ReadModelFactory<T> readModelFactory) {
+        this.builder.withReadRecordModel(readModelFactory);
+        return self();
+    }
+
+    public SELF withReadRecordModel(ReadRecordModelType<T> readRecordModelType) {
+        this.builder.withReadRecordModel(readRecordModelType);
+        return self();
     }
 
     /**

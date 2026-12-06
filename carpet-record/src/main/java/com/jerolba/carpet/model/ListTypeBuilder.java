@@ -15,6 +15,8 @@
  */
 package com.jerolba.carpet.model;
 
+import java.util.List;
+
 public class ListTypeBuilder {
 
     private final boolean notNull;
@@ -38,7 +40,7 @@ public class ListTypeBuilder {
     }
 
     public ListType ofType(FieldType type) {
-        return new ListType(notNull, fieldId, type);
+        return new ListType(notNull, fieldId, type, List.class);
     }
 
 }

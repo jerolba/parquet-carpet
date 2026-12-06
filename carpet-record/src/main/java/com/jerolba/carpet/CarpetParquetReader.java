@@ -20,7 +20,8 @@ import org.apache.parquet.hadoop.api.ReadSupport;
 import org.apache.parquet.io.InputFile;
 
 import com.jerolba.carpet.impl.read.CarpetReadConfiguration;
-import com.jerolba.carpet.impl.read.CarpetReadSupport;
+import com.jerolba.carpet.impl.read.ReadSupportFactory;
+import com.jerolba.carpet.model.ReadRecordModelType;
 
 public class CarpetParquetReader {
 
@@ -44,6 +45,7 @@ public class CarpetParquetReader {
 
         private final Class<T> recordClass;
         private InputFile inputFile;
+        private ReadModelFactory<T> readModelFactory;
         private boolean failOnMissingColumn = DEFAULT_FAIL_ON_MISSING_COLUMN;
         private boolean failOnNullForPrimitives = DEFAULT_FAIL_ON_NULL_FOR_PRIMITIVES;
         private boolean failNarrowingPrimitiveConversion = DEFAULT_FAIL_NARROWING_PRIMITIVE_CONVERSION;
@@ -52,6 +54,15 @@ public class CarpetParquetReader {
         private Builder(Class<T> recordClass) {
             super();
             this.recordClass = recordClass;
+        }
+
+        public Builder<T> withReadRecordModel(ReadRecordModelType<T> rootReadRecordModel) {
+            return withReadRecordModel((a, b, c) -> rootReadRecordModel);
+        }
+
+        public Builder<T> withReadRecordModel(ReadModelFactory<T> readModelFactory) {
+            this.readModelFactory = readModelFactory;
+            return this;
         }
 
         /**
@@ -143,7 +154,7 @@ public class CarpetParquetReader {
                     failNarrowingPrimitiveConversion,
                     failOnNullForPrimitives,
                     fieldMatchingStrategy);
-            return new CarpetReadSupport<>(recordClass, configuration);
+            return ReadSupportFactory.createReadSupport(recordClass, configuration, readModelFactory);
         }
 
     }

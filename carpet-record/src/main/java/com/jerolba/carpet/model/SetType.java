@@ -16,26 +16,38 @@
 package com.jerolba.carpet.model;
 
 import java.util.Collection;
+import java.util.Set;
 
-public record SetType(boolean isNotNull, Integer fieldId, FieldType type) implements FieldType, CollectionType {
+public record SetType(boolean isNotNull, Integer fieldId, FieldType type, Class<?> implementation)
+        implements FieldType, CollectionType {
 
     public SetType {
         if (type == null) {
             throw new IllegalArgumentException("Set type can not be null");
         }
+        CollectionImplementationValidator.requireSetImplementation(implementation);
     }
 
     public SetType notNull() {
-        return new SetType(true, fieldId, type);
+        return new SetType(true, fieldId, type, implementation);
     }
 
     public SetType fieldId(Integer fieldId) {
-        return new SetType(isNotNull, fieldId, type);
+        return new SetType(isNotNull, fieldId, type, implementation);
     }
 
     @Override
     public Class<Collection> getClassType() {
         return Collection.class;
+    }
+
+    /**
+     * Sets the concrete {@link Set} class used to instantiate the collection
+     * when reading. It must be a public, concrete class with a public no-arg
+     * constructor.
+     */
+    public <T extends Set<?>> SetType implementedBy(Class<T> implementation) {
+        return new SetType(isNotNull, fieldId, type, implementation);
     }
 
 }
