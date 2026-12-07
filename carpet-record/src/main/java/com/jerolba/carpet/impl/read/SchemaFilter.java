@@ -100,6 +100,7 @@ class SchemaFilter {
                     throw new RecordTypeConversionException("Field '" + parquetFieldName + "' is not a collection in '"
                             + column.getClassName() + "' mapping column '" + column.path() + "'");
                 }
+                validation.validateNullability(parquetType, recordComponent);
                 var parameterized = getParameterizedCollection(recordComponent);
                 Type type = analyzeMultipleLevelStructure(column, parquetFieldName, parameterized, asGroupType);
                 inProjection.put(parquetFieldName, type);
@@ -110,6 +111,7 @@ class SchemaFilter {
                     throw new RecordTypeConversionException("Field '" + parquetFieldName + "' is not a map in '"
                             + column.getClassName() + "' mapping column '" + column.path() + "'");
                 }
+                validation.validateNullability(parquetType, recordComponent);
                 var parameterized = getParameterizedMap(recordComponent);
                 Type type = analizeMapStructure(column, parquetFieldName, parameterized, asGroupType);
                 inProjection.put(parquetFieldName, type);
@@ -215,6 +217,11 @@ class SchemaFilter {
     private Type analyzeListLevelStructure(ColumnPath column, String name, ParameterizedCollection generic,
             GroupType parentGroupType, GroupType listGroup, Type childElement) {
 
+        if (listGroup != null) {
+            // In 2-level lists the element is the repeated field, and it can not be null
+            validation.validateNullability(childElement, generic.getActualJavaType(),
+                    column.path() + "." + childElement.getName(), column.getClassName());
+        }
         if (generic.isCollection() || generic.isMap()) {
             Type listOrMap = analizeListOrMap(column, childElement, generic, name, "Element of list field");
             Type filtered = rewrapListIfExists(listGroup, listOrMap);
@@ -269,6 +276,8 @@ class SchemaFilter {
         // Review value
         Type value = keyValueType.getFields().get(1);
         ParameterizedCollection genericValue = parameterized.getGenericValue();
+        validation.validateNullability(value, genericValue.getActualJavaType(),
+                column.path() + "." + value.getName(), column.getClassName());
         if (genericValue.isCollection() || genericValue.isMap()) {
             value = analizeListOrMap(column, value, genericValue, name, "Value of map field");
         } else if (value.getLogicalTypeAnnotation() instanceof VariantLogicalTypeAnnotation) {
