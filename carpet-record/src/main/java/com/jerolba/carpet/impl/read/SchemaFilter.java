@@ -17,6 +17,8 @@ package com.jerolba.carpet.impl.read;
 
 import static com.jerolba.carpet.impl.Parameterized.getParameterizedCollection;
 import static com.jerolba.carpet.impl.Parameterized.getParameterizedMap;
+import static com.jerolba.carpet.impl.read.ReadReflection.collectionFactory;
+import static com.jerolba.carpet.impl.read.ReadReflection.mapFactory;
 import static com.jerolba.carpet.impl.read.SchemaValidation.hasMapShape;
 import static com.jerolba.carpet.impl.read.SchemaValidation.isBasicSupportedType;
 import static com.jerolba.carpet.impl.read.SchemaValidation.isThreeLevel;
@@ -168,6 +170,7 @@ class SchemaFilter {
                     + column.getClassName() + " is not a collection");
         }
         var generic = getParameterizedCollection(recordComponent);
+        validateCollectionIsInstantiable(column, fieldName, generic.getCollectionType());
         if (generic.isCollection()) {
             // Is Java child recursive collection or map?
             throw new RecordTypeConversionException(
@@ -198,6 +201,7 @@ class SchemaFilter {
 
     private Type analyzeMultipleLevelStructure(ColumnPath column, String name, ParameterizedCollection parameterized,
             GroupType groupType) {
+        validateCollectionIsInstantiable(column, name, parameterized.getCollectionType());
         if (groupType.getFieldCount() > 1) {
             throw new RecordTypeConversionException("Nested list " + groupType.getName() + " must have only one item");
         }
@@ -261,6 +265,7 @@ class SchemaFilter {
 
     private Type analizeMapStructure(ColumnPath column, String name, ParameterizedMap parameterized,
             GroupType mapType) {
+        validateMapIsInstantiable(column, name, parameterized.getMapType());
         if (!hasMapShape(mapType)) {
             throw new RecordTypeConversionException("Field " + mapType.getName() + " is not a valid map");
         }
@@ -331,5 +336,27 @@ class SchemaFilter {
         throw new RecordTypeConversionException(owner + " " + name + " of " + column.getClassName()
                 + " is declared as " + expected + ", but column '" + column.path() + "' has "
                 + describeValue(value));
+    }
+
+    /**
+     * Checks when the schema is validated that the Java collection type can be
+     * created, instead of failing later when the converters are built.
+     */
+    private static void validateCollectionIsInstantiable(ColumnPath column, String name, Class<?> collectionType) {
+        try {
+            collectionFactory(collectionType);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Field " + name + " of " + column.getClassName() + ": "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private static void validateMapIsInstantiable(ColumnPath column, String name, Class<?> mapType) {
+        try {
+            mapFactory(mapType);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Field " + name + " of " + column.getClassName() + ": "
+                    + e.getMessage(), e);
+        }
     }
 }

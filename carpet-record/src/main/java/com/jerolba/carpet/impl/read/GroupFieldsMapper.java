@@ -21,6 +21,7 @@ import java.util.Map;
 
 import org.apache.parquet.schema.GroupType;
 
+import com.jerolba.carpet.RecordTypeConversionException;
 import com.jerolba.carpet.impl.read.ColumnToFieldMapper.NameMap;
 
 class GroupFieldsMapper {
@@ -48,7 +49,7 @@ class GroupFieldsMapper {
     public int getIndex(String name) {
         Integer idx = fieldIndex.get(name);
         if (idx == null) {
-            throw new RuntimeException("Field " + name + " not present in class " + recordClass);
+            throw new RecordTypeConversionException("Field " + name + " not present in class " + recordClass);
         }
         return idx;
     }
@@ -56,7 +57,7 @@ class GroupFieldsMapper {
     public RecordComponent getRecordComponent(String name) {
         var rc = fieldType.get(name);
         if (rc == null) {
-            throw new RuntimeException("Field " + name + " not present in class " + recordClass);
+            throw new RecordTypeConversionException("Field " + name + " not present in class " + recordClass);
         }
         return rc;
     }

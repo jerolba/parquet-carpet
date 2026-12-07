@@ -42,6 +42,8 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.SortedSet;
 import java.util.UUID;
 
 import org.apache.parquet.io.api.Binary;
@@ -1097,6 +1099,71 @@ class SchemaFilterTest {
 
             assertEquals(groupType, filter.project(CompositeMain.class, groupType));
         }
+    }
+
+    @Nested
+    class UnusableCollectionTypes {
+
+        @Test
+        void listImplementationWithoutEmptyConstructorFailsInSchemaValidation() {
+            Type element = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", element));
+
+            record Main(SortedSet<Integer> ids) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(IllegalArgumentException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertTrue(exception.getMessage().startsWith("Field ids of " + Main.class.getName() + ": "
+                    + SortedSet.class.getName() + " can not be instantiated"), exception.getMessage());
+        }
+
+        @Test
+        void oneLevelListImplementationWithoutEmptyConstructorFailsInSchemaValidation() {
+            Type repeated = new PrimitiveType(REPEATED, PrimitiveTypeName.INT32, "ids");
+            GroupType groupType = new MessageType("foo", repeated);
+
+            record Main(SortedSet<Integer> ids) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(IllegalArgumentException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertTrue(exception.getMessage().startsWith("Field ids of " + Main.class.getName() + ": "
+                    + SortedSet.class.getName() + " can not be instantiated"), exception.getMessage());
+        }
+
+        @Test
+        void mapImplementationWithoutEmptyConstructorFailsInSchemaValidation() {
+            Type key = Types.primitive(BINARY, REQUIRED).as(stringType()).named(MAP_KEY);
+            Type value = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, MAP_VALUE);
+            Type values = Types.map(OPTIONAL).key(key).value(value).named("values");
+            GroupType groupType = new MessageType("foo", values);
+
+            record Main(NavigableMap<String, Integer> values) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(IllegalArgumentException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertTrue(exception.getMessage().startsWith("Field values of " + Main.class.getName() + ": "
+                    + NavigableMap.class.getName() + " can not be instantiated"), exception.getMessage());
+        }
+
+        @Test
+        void nestedCollectionImplementationWithoutEmptyConstructorFailsInSchemaValidation() {
+            Type element = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType inner = listOfElements(OPTIONAL, ELEMENT, element);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", inner));
+
+            record Main(List<SortedSet<Integer>> ids) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            assertThrows(IllegalArgumentException.class, () -> filter.project(Main.class, groupType));
+        }
+
     }
 
     @Nested
