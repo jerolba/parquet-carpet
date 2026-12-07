@@ -16,6 +16,7 @@
 package com.jerolba.carpet.impl.read;
 
 import static com.jerolba.carpet.impl.NotNullField.isNotNull;
+import static com.jerolba.carpet.impl.NotNullField.isNotNullAnnotated;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.bsonType;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.dateType;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.enumType;
@@ -96,6 +97,30 @@ public class SchemaValidation {
             return throwInvalidConversionException(primitiveType, type);
         }
         return valid;
+    }
+
+    /**
+     * Fails when {@code failOnNullForPrimitives} is enabled and a list element or
+     * a map value is annotated as not null in the generic type of the record
+     * component, but the parquet element or value is optional.
+     *
+     * @param parquetType the list element or map value to check
+     * @param javaType    the Java type of the element or value, with its
+     *                    annotations
+     * @param columnPath  the name used in the error message to identify it
+     * @param classHolder the name of the record that holds the field
+     * @return true when the column is valid
+     */
+    public boolean validateNullability(Type parquetType, JavaType javaType, String columnPath,
+            String classHolder) {
+        if (failOnNullForPrimitives && parquetType.getRepetition() == Repetition.OPTIONAL) {
+            if (isNotNullAnnotated(javaType.getDeclaredAnnotations())) {
+                throw new RecordTypeConversionException(
+                        "\"" + columnPath + "\" (" + javaType.getJavaType().getName() + ") on class \""
+                                + classHolder + "\" can not be null");
+            }
+        }
+        return true;
     }
 
     public boolean validateNullability(Type parquetType, RecordComponent recordComponent) {
