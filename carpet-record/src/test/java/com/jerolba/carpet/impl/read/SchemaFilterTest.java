@@ -958,6 +958,66 @@ class SchemaFilterTest {
     }
 
     @Nested
+    class GroupColumnMappedToSimpleType {
+
+        @Test
+        void groupIsIncompatibleWithSimpleType() {
+            Type id = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "id");
+            Type value = buildGroup(OPTIONAL).addField(id).named("value");
+            GroupType groupType = new MessageType("foo", value);
+
+            record Main(String value) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Column 'value' of '" + Main.class.getName() + "' is a group, but field 'value' is "
+                    + "java.lang.String instead of a record, collection, map or Variant", exception.getMessage());
+        }
+
+        @Test
+        void variantIsIncompatibleWithSimpleType() {
+            Type value = buildGroup(OPTIONAL)
+                    .as(variantType((byte) 1))
+                    .addField(Types.primitive(BINARY, REQUIRED).named("metadata"))
+                    .addField(Types.primitive(BINARY, REQUIRED).named("value"))
+                    .named("value");
+            GroupType groupType = new MessageType("foo", value);
+
+            record Main(String value) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Column 'value' of '" + Main.class.getName() + "' is a group, but field 'value' is "
+                    + "java.lang.String instead of a record, collection, map or Variant", exception.getMessage());
+        }
+
+        @Test
+        void nestedGroupErrorIncludesFullColumnPath() {
+            Type id = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "id");
+            Type detail = buildGroup(OPTIONAL).addField(id).named("detail");
+            Type child = buildGroup(OPTIONAL).addField(detail).named("child");
+            GroupType groupType = new MessageType("foo", child);
+
+            record Child(String detail) {
+            }
+            record Main(Child child) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Column 'child.detail' of '" + Child.class.getName() + "' is a group, but field "
+                    + "'detail' is java.lang.String instead of a record, collection, map or Variant",
+                    exception.getMessage());
+        }
+
+    }
+
+    @Nested
     class Composite {
 
         @Test
