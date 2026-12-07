@@ -20,11 +20,23 @@ import java.lang.reflect.RecordComponent;
 
 public class NotNullField {
 
+    /**
+     * A record component is not null if it is a primitive, or it is annotated as
+     * not null.
+     *
+     * The annotation can be declared on the component, or only on its type when
+     * its target is {@code TYPE_USE}, as in JSpecify's or Checker Framework's
+     * {@code @NonNull}.
+     *
+     * @param recordComponent the component to inspect
+     * @return true if the component can not be null
+     */
     public static boolean isNotNull(RecordComponent recordComponent) {
         if (recordComponent.getType().isPrimitive()) {
             return true;
         }
-        return isNotNullAnnotated(recordComponent.getDeclaredAnnotations());
+        return isNotNullAnnotated(recordComponent.getDeclaredAnnotations())
+                || isNotNullAnnotated(Parameterized.annotatedTypeOf(recordComponent).getDeclaredAnnotations());
     }
 
     public static boolean isNotNullAnnotated(Annotation[] annotations) {
