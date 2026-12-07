@@ -63,6 +63,7 @@ import com.jerolba.carpet.CarpetMissingColumnException;
 import com.jerolba.carpet.RecordTypeConversionException;
 import com.jerolba.carpet.annotation.Alias;
 import com.jerolba.carpet.annotation.NotNull;
+import com.jerolba.carpet.impl.NullabilityAnnotations;
 
 class SchemaFilterTest {
 
@@ -510,6 +511,87 @@ class SchemaFilterTest {
             }
             assertEquals(groupType, filterDefault.project(NullableJson.class, groupType));
             assertEquals(groupType, filterFailOnNotNullable.project(NullableJson.class, groupType));
+        }
+
+    }
+
+    @Nested
+    class NotNullAnnotationPlacement {
+
+        private final SchemaFilter failOnNull = new SchemaFilter(failOnNullForPrimitives, defaultFieldMapper);
+        private final SchemaFilter defaultFilter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+
+        @Test
+        void annotationDeclaredOnlyOnTheTypeIsRecognized() {
+            Type optional = Types.primitive(BINARY, OPTIONAL).as(stringType()).named("email");
+            GroupType groupType = new MessageType("foo", optional);
+
+            record TypeUseOnly(@NullabilityAnnotations.NonNull String email) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(TypeUseOnly.class, groupType));
+            assertEquals("\"email\" (java.lang.String) on class \"" + TypeUseOnly.class.getName()
+                    + "\" can not be null", exception.getMessage());
+            assertEquals(groupType, defaultFilter.project(TypeUseOnly.class, groupType));
+        }
+
+        @Test
+        void annotationDeclaredOnlyOnTheTypeIsValidWithRequiredColumn() {
+            Type required = Types.primitive(BINARY, REQUIRED).as(stringType()).named("email");
+            GroupType groupType = new MessageType("foo", required);
+
+            record TypeUseOnly(@NullabilityAnnotations.NonNull String email) {
+            }
+
+            assertEquals(groupType, failOnNull.project(TypeUseOnly.class, groupType));
+        }
+
+        @Test
+        void annotationDeclaredOnlyOnTheComponentIsRecognized() {
+            Type optional = Types.primitive(BINARY, OPTIONAL).as(stringType()).named("email");
+            GroupType groupType = new MessageType("foo", optional);
+
+            record ComponentOnly(@NullabilityAnnotations.NotNull String email) {
+            }
+
+            assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(ComponentOnly.class, groupType));
+        }
+
+        @Test
+        void annotationThatTargetsComponentAndTypeIsRecognized() {
+            Type optional = Types.primitive(BINARY, OPTIONAL).as(stringType()).named("email");
+            GroupType groupType = new MessageType("foo", optional);
+
+            record BothTargets(@NotNull String email) {
+            }
+
+            assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(BothTargets.class, groupType));
+        }
+
+        @Test
+        void notAnnotatedFieldAcceptsOptionalColumn() {
+            Type optional = Types.primitive(BINARY, OPTIONAL).as(stringType()).named("email");
+            GroupType groupType = new MessageType("foo", optional);
+
+            record NotAnnotated(String email) {
+            }
+
+            assertEquals(groupType, failOnNull.project(NotAnnotated.class, groupType));
+        }
+
+        @Test
+        void typeUseAnnotationOfAListFieldIsRecognized() {
+            Type element = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", element));
+
+            record TypeUseList(@NullabilityAnnotations.NonNull List<Integer> ids) {
+            }
+
+            assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(TypeUseList.class, groupType));
         }
 
     }
