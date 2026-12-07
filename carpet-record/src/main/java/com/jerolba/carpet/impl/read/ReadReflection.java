@@ -15,6 +15,11 @@
  */
 package com.jerolba.carpet.impl.read;
 
+import java.lang.invoke.CallSite;
+import java.lang.invoke.LambdaMetafactory;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.RecordComponent;
@@ -35,80 +40,26 @@ import java.util.stream.Stream;
 
 public class ReadReflection {
 
-    public static class ConstructorParams {
-
-        private final Constructor<?> constructor;
-        private final Object[] defaultParamsValues;
-        private final Object[] c;
-
-        public ConstructorParams(Class<?> recordClass) {
-            constructor = findConstructor(recordClass);
-            RecordComponent[] components = recordClass.getRecordComponents();
-            defaultParamsValues = createDefaultConstructorParams(components);
-            c = new Object[components.length];
+    private static final ClassValue<Supplier<?>> DEFAULT_CONSTRUCTORS = new ClassValue<>() {
+        @Override
+        protected Supplier<?> computeValue(Class<?> type) {
+            return createDefaultConstructor(type);
         }
+    };
 
-        public Object create() {
-            try {
-                return constructor.newInstance(c);
-            } catch (InstantiationException | IllegalAccessException | IllegalArgumentException
-                    | InvocationTargetException e) {
-                throw new RuntimeException(e);
+    public static Constructor<?> findConstructor(Class<?> recordClass) {
+        Object[] componentsTypes = Stream.of(recordClass.getRecordComponents())
+                .map(RecordComponent::getType)
+                .toArray();
+        Constructor<?>[] declaredConstructors = recordClass.getDeclaredConstructors();
+        for (var c : declaredConstructors) {
+            Class<?>[] parameterTypes = c.getParameterTypes();
+            if (Arrays.equals(componentsTypes, parameterTypes, (c1, c2) -> c1.equals(c2) ? 0 : 1)) {
+                c.setAccessible(true);
+                return c;
             }
         }
-
-        public void set(int idx, Object value) {
-            c[idx] = value;
-        }
-
-        public Object get(int idx) {
-            return c[idx];
-        }
-
-        public void resetParams() {
-            System.arraycopy(defaultParamsValues, 0, c, 0, defaultParamsValues.length);
-        }
-
-        private Object[] createDefaultConstructorParams(RecordComponent[] components) {
-            Object[] defaultParams = new Object[components.length];
-            for (int i = 0; i < components.length; i++) {
-                defaultParams[i] = null;
-                Class<?> type = components[i].getType();
-                if (type.isPrimitive()) {
-                    defaultParams[i] = getMissingParquetAttr(type);
-                }
-            }
-            return defaultParams;
-        }
-
-        private static Object getMissingParquetAttr(Class<?> type) {
-            return switch (type.getName()) {
-            case "byte" -> (byte) 0;
-            case "short" -> (short) 0;
-            case "int" -> 0;
-            case "long" -> 0L;
-            case "double" -> 0.0;
-            case "float" -> 0.0F;
-            case "boolean" -> false;
-            default -> null;
-            };
-        }
-
-        private static Constructor<?> findConstructor(Class<?> recordClass) {
-            Object[] componentsTypes = Stream.of(recordClass.getRecordComponents())
-                    .map(RecordComponent::getType)
-                    .toArray();
-            Constructor<?>[] declaredConstructors = recordClass.getDeclaredConstructors();
-            for (var c : declaredConstructors) {
-                Class<?>[] parameterTypes = c.getParameterTypes();
-                if (Arrays.equals(componentsTypes, parameterTypes, (c1, c2) -> c1.equals(c2) ? 0 : 1)) {
-                    c.setAccessible(true);
-                    return c;
-                }
-            }
-            throw new RuntimeException(recordClass.getName() + " record has an invalid constructor");
-        }
-
+        throw new RuntimeException(recordClass.getName() + " record has an invalid constructor");
     }
 
     public static Supplier<Collection<Object>> collectionFactory(Class<?> type) {
@@ -153,20 +104,60 @@ public class ReadReflection {
         return HashMap::new;
     }
 
+    /**
+     * Returns a factory that instantiates {@code type} with its public no-argument
+     * constructor.
+     *
+     * The factory is built once per class and cached, so the class is not looked up
+     * again. It is generated with {@link LambdaMetafactory} when the class can be
+     * linked, so calling it does not go through
+     * {@link Constructor#newInstance()}: the collections created with a custom
+     * {@code implementedBy} class are built with a direct call instead of
+     * reflecting for every row.
+     *
+     * @param <T>  the type to instantiate
+     * @param type the class to instantiate
+     * @return a cached factory for the given class
+     */
+    @SuppressWarnings("unchecked")
     public static <T> Supplier<T> getDefaultConstructor(Class<?> type) {
+        return (Supplier<T>) DEFAULT_CONSTRUCTORS.get(type);
+    }
+
+    private static Supplier<?> createDefaultConstructor(Class<?> type) {
+        Constructor<?> constructor;
         try {
-            Constructor<?> constructor = type.getConstructor();
-            return () -> {
-                try {
-                    return (T) constructor.newInstance();
-                } catch (InstantiationException | IllegalAccessException | IllegalArgumentException
-                        | InvocationTargetException e) {
-                    throw new RuntimeException(type + " class can not be instantiated", e);
-                }
-            };
+            constructor = type.getConstructor();
         } catch (NoSuchMethodException | SecurityException e) {
             throw new RuntimeException(type + " class doesn't have an empty constructor", e);
         }
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            MethodHandle methodHandle = lookup.unreflectConstructor(constructor);
+            CallSite callSite = LambdaMetafactory.metafactory(
+                    lookup,
+                    "get",
+                    MethodType.methodType(Supplier.class),
+                    MethodType.methodType(Object.class),
+                    methodHandle,
+                    MethodType.methodType(type));
+            return (Supplier<?>) callSite.getTarget().invoke();
+        } catch (Throwable e) {
+            // Not every class can be linked without a lookup with enough access.
+            return reflectiveConstructor(type, constructor);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> Supplier<T> reflectiveConstructor(Class<?> type, Constructor<?> constructor) {
+        return () -> {
+            try {
+                return (T) constructor.newInstance();
+            } catch (InstantiationException | IllegalAccessException | IllegalArgumentException
+                    | InvocationTargetException e) {
+                throw new RuntimeException(type + " class can not be instantiated", e);
+            }
+        };
     }
 
 }
