@@ -214,13 +214,9 @@ class SchemaFilter {
             GroupType parentGroupType, GroupType listGroup, Type childElement) {
 
         if (generic.isCollection() || generic.isMap()) {
-            Type listOrMap = analizeListOrMap(column, childElement, generic, name);
-            if (listOrMap != null) {
-                Type filtered = rewrapListIfExists(listGroup, listOrMap);
-                return parentGroupType.withNewFields(filtered);
-            }
-            throw new RecordTypeConversionException("Field " + name + " of " + column.getClassName()
-                    + " is not a collection");
+            Type listOrMap = analizeListOrMap(column, childElement, generic, name, "Element of list field");
+            Type filtered = rewrapListIfExists(listGroup, listOrMap);
+            return parentGroupType.withNewFields(filtered);
         }
         if (childElement.isPrimitive()) {
             var primitiveType = childElement.asPrimitiveType();
@@ -272,7 +268,7 @@ class SchemaFilter {
         Type value = keyValueType.getFields().get(1);
         ParameterizedCollection genericValue = parameterized.getGenericValue();
         if (genericValue.isCollection() || genericValue.isMap()) {
-            value = analizeListOrMap(column, value, genericValue, name);
+            value = analizeListOrMap(column, value, genericValue, name, "Value of map field");
         } else if (value.getLogicalTypeAnnotation() instanceof VariantLogicalTypeAnnotation) {
             if (!genericValue.getActualJavaType().isVariant()) {
                 throw new RecordTypeConversionException("Field " + name + " of " + column.getClassName()
@@ -285,6 +281,13 @@ class SchemaFilter {
         return mapType.withNewFields(keyValueRebuild);
     }
 
+    private static String describeValue(Type value) {
+        if (value.isPrimitive()) {
+            return "a primitive value (" + value.asPrimitiveType().getPrimitiveTypeName() + ")";
+        }
+        return "a group value that is neither a list nor a map";
+    }
+
     private Type analyzeSimpleMapElement(ParameterizedCollection generic, Type elementType, ColumnPath column) {
         if (elementType.isPrimitive()) {
             validation.validatePrimitiveCompatibility(elementType.asPrimitiveType(), generic.getActualJavaType());
@@ -295,7 +298,8 @@ class SchemaFilter {
         throw new RecordTypeConversionException(generic.getActualType().getName() + " is not a valid type for a Map");
     }
 
-    private Type analizeListOrMap(ColumnPath column, Type value, ParameterizedCollection genericValue, String name) {
+    private Type analizeListOrMap(ColumnPath column, Type value, ParameterizedCollection genericValue, String name,
+            String owner) {
         LogicalTypeAnnotation typeAnnotation = value.getLogicalTypeAnnotation();
         if (typeAnnotation == listType()) {
             if (!genericValue.isCollection()) {
@@ -312,6 +316,9 @@ class SchemaFilter {
             }
             return analizeMapStructure(column, name, genericValue.getAsMap(), value.asGroupType());
         }
-        return null;
+        String expected = genericValue.isCollection() ? "a collection" : "a map";
+        throw new RecordTypeConversionException(owner + " " + name + " of " + column.getClassName()
+                + " is declared as " + expected + ", but column '" + column.path() + "' has "
+                + describeValue(value));
     }
 }
