@@ -195,11 +195,12 @@ class SchemaFilter {
     private Type analyzeMultipleLevelStructure(ColumnPath column, String name, ParameterizedCollection parameterized,
             GroupType groupType) {
         if (groupType.getFieldCount() > 1) {
-            throw new RecordTypeConversionException("Nestd list " + groupType.getName() + " must have only one item");
+            throw new RecordTypeConversionException("Nested list " + groupType.getName() + " must have only one item");
         }
         Type groupChild = groupType.getFields().get(0);
         if (!groupChild.isRepetition(Repetition.REPEATED)) {
-            throw new RecordTypeConversionException("Nestd list element " + groupChild.getName() + " must be REPEATED");
+            throw new RecordTypeConversionException(
+                    "Nested list element " + groupChild.getName() + " must be REPEATED");
         }
         if (isThreeLevel(groupChild)) {
             GroupType listGroup = groupChild.asGroupType();
