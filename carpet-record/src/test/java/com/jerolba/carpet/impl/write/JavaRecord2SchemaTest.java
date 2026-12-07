@@ -58,6 +58,7 @@ import com.jerolba.carpet.annotation.ParquetGeometry;
 import com.jerolba.carpet.annotation.ParquetJson;
 import com.jerolba.carpet.annotation.ParquetString;
 import com.jerolba.carpet.annotation.PrecisionScale;
+import com.jerolba.carpet.impl.NullabilityAnnotations;
 
 class JavaRecord2SchemaTest {
 
@@ -134,6 +135,24 @@ class JavaRecord2SchemaTest {
                 message NotNullFieldRecord {
                   required int64 id;
                   required binary name (STRING);
+                }
+                """;
+        assertEquals(expected, schema.toString());
+    }
+
+    @Test
+    void notNullAnnotationsDeclaredOnlyOnTheTypeAreRecognized() {
+        record Customer(@NotNull String name, @NullabilityAnnotations.NonNull String email,
+                @NullabilityAnnotations.NotNull String code, String nickname) {
+        }
+
+        MessageType schema = defaultConfigSchema.createSchema(Customer.class);
+        String expected = """
+                message Customer {
+                  required binary name (STRING);
+                  required binary email (STRING);
+                  required binary code (STRING);
+                  optional binary nickname (STRING);
                 }
                 """;
         assertEquals(expected, schema.toString());
