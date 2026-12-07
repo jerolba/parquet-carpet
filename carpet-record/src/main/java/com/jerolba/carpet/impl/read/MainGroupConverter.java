@@ -19,10 +19,13 @@ import static com.jerolba.carpet.impl.Parameterized.getParameterizedCollection;
 import static com.jerolba.carpet.impl.Parameterized.getParameterizedMap;
 import static com.jerolba.carpet.impl.read.PrimitiveConverterFactory.buildPrimitiveConverter;
 import static com.jerolba.carpet.impl.read.ReadReflection.collectionFactory;
+import static com.jerolba.carpet.impl.read.ReadReflection.findConstructor;
 import static com.jerolba.carpet.impl.read.ReadReflection.mapFactory;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.listType;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.mapType;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.RecordComponent;
 import java.util.Collection;
 import java.util.List;
@@ -40,7 +43,6 @@ import org.apache.parquet.schema.Type.Repetition;
 import com.jerolba.carpet.RecordTypeConversionException;
 import com.jerolba.carpet.impl.ParameterizedCollection;
 import com.jerolba.carpet.impl.ParameterizedMap;
-import com.jerolba.carpet.impl.read.ReadReflection.ConstructorParams;
 
 class MainGroupConverter {
 
@@ -358,6 +360,53 @@ class MainGroupConverter {
             return new CarpetGroupConverter(asGroupType, actualCollectionType, consumer);
         }
         throw new RecordTypeConversionException("Unexpected single level collection schema");
+    }
+
+    static class ConstructorParams extends ByConstructorBuild {
+
+        private final Constructor<?> constructor;
+
+        public ConstructorParams(Class<?> recordClass) {
+            super(createDefaultConstructorParams(recordClass.getRecordComponents()),
+                    new Object[recordClass.getRecordComponents().length]);
+            this.constructor = findConstructor(recordClass);
+        }
+
+        @Override
+        public Object create() {
+            try {
+                return constructor.newInstance(c);
+            } catch (InstantiationException | IllegalAccessException | IllegalArgumentException
+                    | InvocationTargetException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        private static Object[] createDefaultConstructorParams(RecordComponent[] components) {
+            Object[] defaultParams = new Object[components.length];
+            for (int i = 0; i < components.length; i++) {
+                defaultParams[i] = null;
+                Class<?> type = components[i].getType();
+                if (type.isPrimitive()) {
+                    defaultParams[i] = getMissingParquetAttr(type);
+                }
+            }
+            return defaultParams;
+        }
+
+        private static Object getMissingParquetAttr(Class<?> type) {
+            return switch (type.getName()) {
+            case "byte" -> (byte) 0;
+            case "short" -> (short) 0;
+            case "int" -> 0;
+            case "long" -> 0L;
+            case "double" -> 0.0;
+            case "float" -> 0.0F;
+            case "boolean" -> false;
+            default -> null;
+            };
+        }
+
     }
 
 }
