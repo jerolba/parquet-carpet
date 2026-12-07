@@ -15,6 +15,7 @@
  */
 package com.jerolba.carpet.impl.read;
 
+import static com.jerolba.carpet.FieldMatchingStrategy.BEST_EFFORT;
 import static com.jerolba.carpet.FieldMatchingStrategy.FIELD_NAME;
 import static com.jerolba.carpet.FieldMatchingStrategy.SNAKE_CASE;
 import static org.apache.parquet.schema.ConversionPatterns.listOfElements;
@@ -2820,6 +2821,84 @@ class SchemaFilterTest {
             }
 
             assertEquals(groupType, filter.project(MixedValues.class, groupType));
+        }
+
+    }
+
+    @Nested
+    class SeveralFieldsMappedToTheSameColumn {
+
+        private final Type name = Types.primitive(BINARY, OPTIONAL).as(stringType()).named("name");
+        private final GroupType groupType = new MessageType("foo", name);
+
+        @Test
+        void aliasAndFieldNameOfAnotherFieldFail() {
+            SchemaFilter filter = new SchemaFilter(dontFailOnMissingFields, defaultFieldMapper);
+
+            record Main(String name, @Alias("name") String other) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Fields 'other' and 'name' of " + Main.class.getName()
+                    + " are mapped to the same column 'name'", exception.getMessage());
+        }
+
+        @Test
+        void twoAliasesToTheSameColumnFail() {
+            SchemaFilter filter = new SchemaFilter(dontFailOnMissingFields, defaultFieldMapper);
+
+            record Main(@Alias("name") String first, @Alias("name") String second) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Fields 'first' and 'second' of " + Main.class.getName()
+                    + " are mapped to the same column 'name'", exception.getMessage());
+        }
+
+        @Test
+        void camelCaseAndSnakeCaseFieldsToTheSameColumnFailWithBestEffort() {
+            Type column = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "some_value");
+            GroupType snakeCaseSchema = new MessageType("foo", column);
+            SchemaFilter filter = new SchemaFilter(dontFailOnMissingFields,
+                    new ColumnToFieldMapper(BEST_EFFORT));
+
+            record Main(int some_value, int someValue) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, snakeCaseSchema));
+            assertEquals("Fields 'some_value' and 'someValue' of " + Main.class.getName()
+                    + " are mapped to the same column 'some_value'", exception.getMessage());
+        }
+
+        @Test
+        void conflictInNestedRecordFails() {
+            Type id = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "id");
+            Type child = buildGroup(OPTIONAL).addField(id).named("child");
+            GroupType nested = new MessageType("foo", child);
+            SchemaFilter filter = new SchemaFilter(dontFailOnMissingFields, defaultFieldMapper);
+
+            record Child(int id, @Alias("id") int other) {
+            }
+            record Main(Child child) {
+            }
+
+            assertThrows(RecordTypeConversionException.class, () -> filter.project(Main.class, nested));
+        }
+
+        @Test
+        void differentColumnsAreNotAConflict() {
+            Type first = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "some_value");
+            Type second = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "someValue");
+            GroupType both = new MessageType("foo", first, second);
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, new ColumnToFieldMapper(BEST_EFFORT));
+
+            record Main(int some_value, int someValue) {
+            }
+
+            assertEquals(both, filter.project(Main.class, both));
         }
 
     }
