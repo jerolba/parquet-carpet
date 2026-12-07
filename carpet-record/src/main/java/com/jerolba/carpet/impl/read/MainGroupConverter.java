@@ -376,9 +376,17 @@ class MainGroupConverter {
         public Object create() {
             try {
                 return constructor.newInstance(c);
-            } catch (InstantiationException | IllegalAccessException | IllegalArgumentException
-                    | InvocationTargetException e) {
-                throw new RuntimeException(e);
+            } catch (InvocationTargetException e) {
+                // The record constructor failed, for example validating its arguments
+                Throwable cause = e.getCause();
+                if (cause instanceof Error error) {
+                    throw error;
+                }
+                throw new IllegalStateException("Error creating an instance of "
+                        + constructor.getDeclaringClass().getName() + ": " + cause, cause);
+            } catch (InstantiationException | IllegalAccessException | IllegalArgumentException e) {
+                throw new IllegalStateException("Can not create an instance of "
+                        + constructor.getDeclaringClass().getName(), e);
             }
         }
 

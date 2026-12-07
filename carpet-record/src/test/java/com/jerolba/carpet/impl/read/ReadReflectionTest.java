@@ -77,8 +77,10 @@ class ReadReflectionTest {
 
     @Test
     void classWithoutDefaultConstructorIsRejected() {
-        assertThrows(RuntimeException.class,
+        var exception = assertThrows(IllegalArgumentException.class,
                 () -> ReadReflection.getDefaultConstructor(WithoutDefaultConstructor.class));
+        assertTrue(exception.getMessage().startsWith(WithoutDefaultConstructor.class.getName()
+                + " can not be instantiated"), exception.getMessage());
     }
 
 }
