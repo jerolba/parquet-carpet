@@ -2608,6 +2608,126 @@ class SchemaFilterTest {
             assertThrows(RecordTypeConversionException.class, () -> filter.project(Main.class, groupType));
         }
 
+        @Test
+        void primitiveMapValueIsIncompatibleWithCollection() {
+            Type key = Types.primitive(BINARY, REQUIRED).as(stringType()).named(MAP_KEY);
+            Type value = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, MAP_VALUE);
+            Type values = Types.map(OPTIONAL).key(key).value(value).named("values");
+            GroupType groupType = new MessageType("foo", values);
+
+            record Main(Map<String, List<Integer>> values) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Value of map field values of " + Main.class.getName()
+                    + " is declared as a collection, but column 'values' has a primitive value (INT32)",
+                    exception.getMessage());
+        }
+
+        @Test
+        void primitiveMapValueIsIncompatibleWithMap() {
+            Type key = Types.primitive(BINARY, REQUIRED).as(stringType()).named(MAP_KEY);
+            Type value = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, MAP_VALUE);
+            Type values = Types.map(OPTIONAL).key(key).value(value).named("values");
+            GroupType groupType = new MessageType("foo", values);
+
+            record Main(Map<String, Map<String, Integer>> values) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Value of map field values of " + Main.class.getName()
+                    + " is declared as a map, but column 'values' has a primitive value (INT32)",
+                    exception.getMessage());
+        }
+
+        @Test
+        void primitiveListElementIsIncompatibleWithCollection() {
+            Type element = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", element));
+
+            record Main(List<List<Integer>> ids) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Element of list field ids of " + Main.class.getName()
+                    + " is declared as a collection, but column 'ids' has a primitive value (INT32)",
+                    exception.getMessage());
+        }
+
+        @Test
+        void primitiveListElementIsIncompatibleWithMap() {
+            Type element = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", element));
+
+            record Main(List<Map<String, Integer>> ids) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Element of list field ids of " + Main.class.getName()
+                    + " is declared as a map, but column 'ids' has a primitive value (INT32)",
+                    exception.getMessage());
+        }
+
+        @Test
+        void twoLevelPrimitiveListElementIsIncompatibleWithCollection() {
+            Type repeated = new PrimitiveType(REPEATED, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listType(OPTIONAL, "ids", repeated));
+
+            record Main(List<List<Integer>> ids) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Element of list field ids of " + Main.class.getName()
+                    + " is declared as a collection, but column 'ids' has a primitive value (INT32)",
+                    exception.getMessage());
+        }
+
+        @Test
+        void recordListElementIsIncompatibleWithCollection() {
+            Type id = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "id");
+            Type element = buildGroup(OPTIONAL).addField(id).named(ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "items", element));
+
+            record Main(List<List<Integer>> items) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Element of list field items of " + Main.class.getName()
+                    + " is declared as a collection, but column 'items' has a group value that is neither a list nor a map",
+                    exception.getMessage());
+        }
+
+        @Test
+        void recordMapValueIsIncompatibleWithCollection() {
+            Type key = Types.primitive(BINARY, REQUIRED).as(stringType()).named(MAP_KEY);
+            Type id = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "id");
+            Type value = buildGroup(OPTIONAL).addField(id).named(MAP_VALUE);
+            Type values = Types.map(OPTIONAL).key(key).value(value).named("values");
+            GroupType groupType = new MessageType("foo", values);
+
+            record Main(Map<String, List<Integer>> values) {
+            }
+
+            SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(Main.class, groupType));
+            assertEquals("Value of map field values of " + Main.class.getName()
+                    + " is declared as a collection, but column 'values' has a group value that is neither a list nor a map",
+                    exception.getMessage());
+        }
+
     }
 
     @Nested
