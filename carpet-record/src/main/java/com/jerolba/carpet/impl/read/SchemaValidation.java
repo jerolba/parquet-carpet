@@ -73,6 +73,14 @@ public class SchemaValidation {
         if (logicalTypeAnnotation != null && validLogicalTypeAnnotation(primitiveType, type)) {
             return true;
         }
+        if (logicalTypeAnnotation instanceof DecimalLogicalTypeAnnotation decimal
+                && !isIntegerDecimal(primitiveType, decimal)) {
+            // The physical value is the unscaled number, so it only has the right value
+            // when it is read as BigDecimal, that applies the scale
+            throw new RecordTypeConversionException("Parquet '" + primitiveType + "' can not be converted to '"
+                    + type.getTypeName() + "': a DECIMAL column with scale or stored as binary can only be read "
+                    + "as BigDecimal");
+        }
 
         boolean valid = switch (primitiveType.getPrimitiveTypeName()) {
         case INT32 -> validInt32Source(type);
@@ -101,6 +109,15 @@ public class SchemaValidation {
             }
         }
         return true;
+    }
+
+    /**
+     * A DECIMAL without scale stored as INT32 or INT64 has the same value as the
+     * integer, so it can be read as any type an integer can be read.
+     */
+    private static boolean isIntegerDecimal(PrimitiveType primitiveType, DecimalLogicalTypeAnnotation decimal) {
+        PrimitiveTypeName name = primitiveType.getPrimitiveTypeName();
+        return decimal.getScale() == 0 && (name == PrimitiveTypeName.INT32 || name == PrimitiveTypeName.INT64);
     }
 
     private boolean validInt32Source(JavaType type) {
