@@ -2441,6 +2441,241 @@ class SchemaFilterTest {
     }
 
     @Nested
+    class NullabilityOfCollectionsAndMaps {
+
+        private final SchemaFilter failOnNull = new SchemaFilter(failOnNullForPrimitives, defaultFieldMapper);
+        private final SchemaFilter defaultFilter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+
+        private final Type mapKey = Types.primitive(BINARY, REQUIRED).as(stringType()).named(MAP_KEY);
+
+        @Test
+        void notNullListFieldFailsWithOptionalColumn() {
+            Type element = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", element));
+
+            record NotNullList(@NotNull List<Integer> ids) {
+            }
+            record NullableList(List<Integer> ids) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullList.class, groupType));
+            assertEquals("\"ids\" (java.util.List) on class \"" + NotNullList.class.getName()
+                    + "\" can not be null", exception.getMessage());
+            assertEquals(groupType, failOnNull.project(NullableList.class, groupType));
+            assertEquals(groupType, defaultFilter.project(NotNullList.class, groupType));
+        }
+
+        @Test
+        void notNullListFieldIsValidWithRequiredColumn() {
+            Type element = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(REQUIRED, "ids", element));
+
+            record NotNullList(@NotNull List<Integer> ids) {
+            }
+            assertEquals(groupType, failOnNull.project(NotNullList.class, groupType));
+        }
+
+        @Test
+        void notNullMapFieldFailsWithOptionalColumn() {
+            Type value = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, MAP_VALUE);
+            GroupType groupType = new MessageType("foo",
+                    Types.map(OPTIONAL).key(mapKey).value(value).named("values"));
+
+            record NotNullMap(@NotNull Map<String, Integer> values) {
+            }
+            record NullableMap(Map<String, Integer> values) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullMap.class, groupType));
+            assertEquals("\"values\" (java.util.Map) on class \"" + NotNullMap.class.getName()
+                    + "\" can not be null", exception.getMessage());
+            assertEquals(groupType, failOnNull.project(NullableMap.class, groupType));
+            assertEquals(groupType, defaultFilter.project(NotNullMap.class, groupType));
+        }
+
+        @Test
+        void notNullMapFieldIsValidWithRequiredColumn() {
+            Type value = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, MAP_VALUE);
+            GroupType groupType = new MessageType("foo",
+                    Types.map(REQUIRED).key(mapKey).value(value).named("values"));
+
+            record NotNullMap(@NotNull Map<String, Integer> values) {
+            }
+            assertEquals(groupType, failOnNull.project(NotNullMap.class, groupType));
+        }
+
+        @Test
+        void notNullElementFailsWithOptionalElementInThreeLevelList() {
+            Type element = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", element));
+
+            record NotNullElement(List<@NotNull Integer> ids) {
+            }
+            record NullableElement(List<Integer> ids) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullElement.class, groupType));
+            assertEquals("\"ids.element\" (java.lang.Integer) on class \"" + NotNullElement.class.getName()
+                    + "\" can not be null", exception.getMessage());
+            assertEquals(groupType, failOnNull.project(NullableElement.class, groupType));
+            assertEquals(groupType, defaultFilter.project(NotNullElement.class, groupType));
+        }
+
+        @Test
+        void notNullElementIsValidWithRequiredElementInThreeLevelList() {
+            Type element = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", element));
+
+            record NotNullElement(List<@NotNull Integer> ids) {
+            }
+            assertEquals(groupType, failOnNull.project(NotNullElement.class, groupType));
+        }
+
+        @Test
+        void notNullElementIsValidInTwoLevelList() {
+            Type repeated = new PrimitiveType(REPEATED, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType groupType = new MessageType("foo", listType(OPTIONAL, "ids", repeated));
+
+            record NotNullElement(List<@NotNull Integer> ids) {
+            }
+            assertEquals(groupType, failOnNull.project(NotNullElement.class, groupType));
+        }
+
+        @Test
+        void notNullRecordElementFailsWithOptionalElement() {
+            Type id = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "id");
+            Type element = buildGroup(OPTIONAL).addField(id).named(ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "items", element));
+
+            record Item(int id) {
+            }
+            record NotNullItems(List<@NotNull Item> items) {
+            }
+            record NullableItems(List<Item> items) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullItems.class, groupType));
+            assertEquals("\"items.element\" (" + Item.class.getName() + ") on class \""
+                    + NotNullItems.class.getName() + "\" can not be null", exception.getMessage());
+            assertEquals(groupType, failOnNull.project(NullableItems.class, groupType));
+        }
+
+        @Test
+        void notNullNestedListElementFailsWithOptionalElement() {
+            Type innerElement = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType inner = listOfElements(OPTIONAL, ELEMENT, innerElement);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", inner));
+
+            record NotNullInner(List<@NotNull List<Integer>> ids) {
+            }
+            record NullableInner(List<List<Integer>> ids) {
+            }
+
+            assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullInner.class, groupType));
+            assertEquals(groupType, failOnNull.project(NullableInner.class, groupType));
+        }
+
+        @Test
+        void notNullElementOfNestedListFailsWithOptionalElement() {
+            Type innerElement = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType inner = listOfElements(REQUIRED, ELEMENT, innerElement);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "ids", inner));
+
+            record NotNullInnerElement(List<List<@NotNull Integer>> ids) {
+            }
+            record NullableInnerElement(List<List<Integer>> ids) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullInnerElement.class, groupType));
+            // The path doesn't include the nesting level, the reported type tells which one fails
+            assertEquals("\"ids.element\" (java.lang.Integer) on class \""
+                    + NotNullInnerElement.class.getName() + "\" can not be null", exception.getMessage());
+            assertEquals(groupType, failOnNull.project(NullableInnerElement.class, groupType));
+        }
+
+        @Test
+        void notNullMapValueFailsWithOptionalValue() {
+            Type value = new PrimitiveType(OPTIONAL, PrimitiveTypeName.INT32, MAP_VALUE);
+            GroupType groupType = new MessageType("foo",
+                    Types.map(OPTIONAL).key(mapKey).value(value).named("values"));
+
+            record NotNullValue(Map<String, @NotNull Integer> values) {
+            }
+            record NullableValue(Map<String, Integer> values) {
+            }
+
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullValue.class, groupType));
+            assertEquals("\"values.value\" (java.lang.Integer) on class \"" + NotNullValue.class.getName()
+                    + "\" can not be null", exception.getMessage());
+            assertEquals(groupType, failOnNull.project(NullableValue.class, groupType));
+            assertEquals(groupType, defaultFilter.project(NotNullValue.class, groupType));
+        }
+
+        @Test
+        void notNullMapValueIsValidWithRequiredValue() {
+            Type value = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, MAP_VALUE);
+            GroupType groupType = new MessageType("foo",
+                    Types.map(OPTIONAL).key(mapKey).value(value).named("values"));
+
+            record NotNullValue(Map<String, @NotNull Integer> values) {
+            }
+            assertEquals(groupType, failOnNull.project(NotNullValue.class, groupType));
+        }
+
+        @Test
+        void notNullRecordMapValueFailsWithOptionalValue() {
+            Type id = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, "id");
+            Type value = buildGroup(OPTIONAL).addField(id).named(MAP_VALUE);
+            GroupType groupType = new MessageType("foo",
+                    Types.map(OPTIONAL).key(mapKey).value(value).named("values"));
+
+            record Item(int id) {
+            }
+            record NotNullValue(Map<String, @NotNull Item> values) {
+            }
+
+            assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullValue.class, groupType));
+        }
+
+        @Test
+        void notNullListAsMapValueFailsWithOptionalValue() {
+            Type element = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, ELEMENT);
+            GroupType list = listOfElements(OPTIONAL, MAP_VALUE, element);
+            GroupType groupType = new MessageType("foo",
+                    Types.map(OPTIONAL).key(mapKey).value(list).named("values"));
+
+            record NotNullValue(Map<String, @NotNull List<Integer>> values) {
+            }
+            record NullableValue(Map<String, List<Integer>> values) {
+            }
+
+            assertThrows(RecordTypeConversionException.class,
+                    () -> failOnNull.project(NotNullValue.class, groupType));
+            assertEquals(groupType, failOnNull.project(NullableValue.class, groupType));
+        }
+
+        @Test
+        void mapKeyIsAlwaysRequired() {
+            Type value = new PrimitiveType(REQUIRED, PrimitiveTypeName.INT32, MAP_VALUE);
+            GroupType groupType = new MessageType("foo",
+                    Types.map(OPTIONAL).key(mapKey).value(value).named("values"));
+
+            record NotNullKey(Map<@NotNull String, Integer> values) {
+            }
+            assertEquals(groupType, failOnNull.project(NotNullKey.class, groupType));
+        }
+
+    }
+
+    @Nested
     class MissingFields {
 
         @Test

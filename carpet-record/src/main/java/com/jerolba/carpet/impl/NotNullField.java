@@ -28,6 +28,9 @@ public class NotNullField {
     }
 
     public static boolean isNotNullAnnotated(Annotation[] annotations) {
+        if (annotations == null) {
+            return false;
+        }
         for (Annotation annotation : annotations) {
             var type = annotation.annotationType();
             String name = type.getSimpleName().toLowerCase();
