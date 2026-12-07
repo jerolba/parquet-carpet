@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -1485,6 +1485,7 @@
 </tr>
 </tbody>
 </table>
+<p>When reading, a <code>DECIMAL</code> column must be mapped to a <code>BigDecimal</code>, because the stored value is the unscaled number and only <code>BigDecimal</code> applies the scale. Reading it as <code>double</code>, <code>long</code>, <code>int</code>... throws a <code>RecordTypeConversionException</code>. The only exception is a <code>DECIMAL</code> without scale stored as int32 or int64, which has the same value as the integer and can be read as a number.</p>
 <h2 id="binary">Binary</h2>
 <p>Carpet supports storing binary data using the <code>org.apache.parquet.io.api.Binary</code> class. This is useful for storing raw binary data that doesn't fit into other types. The <code>Binary</code> class provides methods for creating and manipulating binary data.</p>
 <p>Following record:</p>
@@ -1737,7 +1738,7 @@
     
     
   
-      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "e0141a051db3489e8b8a4c759a58ab0a"}'></script><!-- End Cloudflare Web Analytics -->
