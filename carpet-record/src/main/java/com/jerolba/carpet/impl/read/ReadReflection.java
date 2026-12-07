@@ -59,7 +59,7 @@ public class ReadReflection {
                 return c;
             }
         }
-        throw new RuntimeException(recordClass.getName() + " record has an invalid constructor");
+        throw new IllegalStateException(recordClass.getName() + " record has an invalid constructor");
     }
 
     public static Supplier<Collection<Object>> collectionFactory(Class<?> type) {
@@ -129,7 +129,9 @@ public class ReadReflection {
         try {
             constructor = type.getConstructor();
         } catch (NoSuchMethodException | SecurityException e) {
-            throw new RuntimeException(type + " class doesn't have an empty constructor", e);
+            throw new IllegalArgumentException(type.getName()
+                    + " can not be instantiated to read a collection or map: it doesn't have a public empty constructor",
+                    e);
         }
         try {
             MethodHandles.Lookup lookup = MethodHandles.lookup();
@@ -155,7 +157,7 @@ public class ReadReflection {
                 return (T) constructor.newInstance();
             } catch (InstantiationException | IllegalAccessException | IllegalArgumentException
                     | InvocationTargetException e) {
-                throw new RuntimeException(type + " class can not be instantiated", e);
+                throw new IllegalStateException(type.getName() + " class can not be instantiated", e);
             }
         };
     }
