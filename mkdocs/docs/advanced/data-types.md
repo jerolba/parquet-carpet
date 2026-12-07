@@ -39,6 +39,8 @@ BigDecimal mapping depends on precision:
 | ≤ 18 | int64 (DECIMAL) |
 | > 18 | binary (DECIMAL) or fixed_len_byte_array (DECIMAL) |
 
+When reading, a `DECIMAL` column must be mapped to a `BigDecimal`, because the stored value is the unscaled number and only `BigDecimal` applies the scale. Reading it as `double`, `long`, `int`... throws a `RecordTypeConversionException`. The only exception is a `DECIMAL` without scale stored as int32 or int64, which has the same value as the integer and can be read as a number.
+
 ## Binary
 
 Carpet supports storing binary data using the `org.apache.parquet.io.api.Binary` class. This is useful for storing raw binary data that doesn't fit into other types. The `Binary` class provides methods for creating and manipulating binary data.

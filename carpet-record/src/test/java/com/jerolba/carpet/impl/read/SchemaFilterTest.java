@@ -20,6 +20,7 @@ import static com.jerolba.carpet.FieldMatchingStrategy.SNAKE_CASE;
 import static org.apache.parquet.schema.ConversionPatterns.listOfElements;
 import static org.apache.parquet.schema.ConversionPatterns.listType;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.bsonType;
+import static org.apache.parquet.schema.LogicalTypeAnnotation.decimalType;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.enumType;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.intType;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.jsonType;
@@ -34,6 +35,7 @@ import static org.apache.parquet.schema.Type.Repetition.REQUIRED;
 import static org.apache.parquet.schema.Types.buildGroup;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -642,6 +644,140 @@ class SchemaFilterTest {
             assertEquals(groupType, filterDefault.project(NullableString.class, groupType));
             assertEquals(groupType, filterFailOnNotNullable.project(NullableString.class, groupType));
         }
+    }
+
+    @Nested
+    class DecimalConversion {
+
+        private final SchemaFilter filter = new SchemaFilter(defaultReadConfig, defaultFieldMapper);
+
+        private GroupType decimalColumn(PrimitiveTypeName physical, int scale) {
+            var builder = Types.primitive(physical, REQUIRED);
+            if (physical == PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY) {
+                builder = builder.length(8);
+            }
+            int precision = physical == PrimitiveTypeName.INT32 ? 9 : 15;
+            return new MessageType("foo", builder.as(decimalType(scale, precision)).named("value"));
+        }
+
+        @Test
+        void bigDecimalCanReadAnyPhysicalType() {
+            record BigDecimalRecord(BigDecimal value) {
+            }
+            for (var physical : List.of(PrimitiveTypeName.INT32, PrimitiveTypeName.INT64, PrimitiveTypeName.BINARY,
+                    PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY)) {
+                GroupType groupType = decimalColumn(physical, 2);
+                assertEquals(groupType, filter.project(BigDecimalRecord.class, groupType));
+            }
+        }
+
+        @Test
+        void decimalWithScaleCanNotBeReadAsOtherNumbers() {
+            record AsDouble(double value) {
+            }
+            record AsFloat(float value) {
+            }
+            record AsLong(long value) {
+            }
+            record AsInteger(Integer value) {
+            }
+            record AsShort(short value) {
+            }
+            for (var physical : List.of(PrimitiveTypeName.INT32, PrimitiveTypeName.INT64)) {
+                GroupType groupType = decimalColumn(physical, 2);
+                for (var recordClass : List.of(AsDouble.class, AsFloat.class, AsLong.class, AsInteger.class,
+                        AsShort.class)) {
+                    var exception = assertThrows(RecordTypeConversionException.class,
+                            () -> filter.project(recordClass, groupType), recordClass + " " + physical);
+                    assertTrue(exception.getMessage().contains("can only be read as BigDecimal"),
+                            exception.getMessage());
+                }
+            }
+        }
+
+        @Test
+        void errorMessageNamesColumnAndType() {
+            GroupType groupType = decimalColumn(PrimitiveTypeName.INT32, 2);
+
+            record AsDouble(double value) {
+            }
+            var exception = assertThrows(RecordTypeConversionException.class,
+                    () -> filter.project(AsDouble.class, groupType));
+            assertEquals("Parquet 'required int32 value (DECIMAL(9,2))' can not be converted to 'double': "
+                    + "a DECIMAL column with scale or stored as binary can only be read as BigDecimal",
+                    exception.getMessage());
+        }
+
+        @Test
+        void binaryDecimalCanNotBeReadAsNumbers() {
+            record AsDouble(double value) {
+            }
+            record AsLong(long value) {
+            }
+            for (var physical : List.of(PrimitiveTypeName.BINARY, PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY)) {
+                for (int scale : List.of(0, 2)) {
+                    GroupType groupType = decimalColumn(physical, scale);
+                    assertThrows(RecordTypeConversionException.class, () -> filter.project(AsDouble.class, groupType));
+                    assertThrows(RecordTypeConversionException.class, () -> filter.project(AsLong.class, groupType));
+                }
+            }
+        }
+
+        @Test
+        void decimalWithoutScaleStoredAsIntegerCanBeReadAsNumbers() {
+            record AsLong(long value) {
+            }
+            record AsInteger(int value) {
+            }
+            record AsDouble(double value) {
+            }
+            for (var physical : List.of(PrimitiveTypeName.INT32, PrimitiveTypeName.INT64)) {
+                GroupType groupType = decimalColumn(physical, 0);
+                assertEquals(groupType, filter.project(AsLong.class, groupType));
+                assertEquals(groupType, filter.project(AsDouble.class, groupType));
+            }
+            GroupType int32 = decimalColumn(PrimitiveTypeName.INT32, 0);
+            assertEquals(int32, filter.project(AsInteger.class, int32));
+        }
+
+        @Test
+        void decimalWithoutScaleHonorsStrictNumericConversion() {
+            GroupType int64 = decimalColumn(PrimitiveTypeName.INT64, 0);
+            SchemaFilter strictFilter = new SchemaFilter(strictNumericConfig, defaultFieldMapper);
+
+            record AsInteger(int value) {
+            }
+            assertEquals(int64, filter.project(AsInteger.class, int64));
+            assertThrows(RecordTypeConversionException.class, () -> strictFilter.project(AsInteger.class, int64));
+        }
+
+        @Test
+        void decimalListElementWithScaleCanNotBeReadAsDouble() {
+            Type element = Types.primitive(PrimitiveTypeName.INT32, REQUIRED).as(decimalType(2, 9)).named(ELEMENT);
+            GroupType groupType = new MessageType("foo", listOfElements(OPTIONAL, "values", element));
+
+            record AsDoubles(List<Double> values) {
+            }
+            record AsBigDecimals(List<BigDecimal> values) {
+            }
+            assertThrows(RecordTypeConversionException.class, () -> filter.project(AsDoubles.class, groupType));
+            assertEquals(groupType, filter.project(AsBigDecimals.class, groupType));
+        }
+
+        @Test
+        void decimalMapValueWithScaleCanNotBeReadAsDouble() {
+            Type key = Types.primitive(BINARY, REQUIRED).as(stringType()).named(MAP_KEY);
+            Type value = Types.primitive(PrimitiveTypeName.INT64, REQUIRED).as(decimalType(2, 15)).named(MAP_VALUE);
+            GroupType groupType = new MessageType("foo", Types.map(OPTIONAL).key(key).value(value).named("values"));
+
+            record AsDoubles(Map<String, Double> values) {
+            }
+            record AsBigDecimals(Map<String, BigDecimal> values) {
+            }
+            assertThrows(RecordTypeConversionException.class, () -> filter.project(AsDoubles.class, groupType));
+            assertEquals(groupType, filter.project(AsBigDecimals.class, groupType));
+        }
+
     }
 
     @Nested
