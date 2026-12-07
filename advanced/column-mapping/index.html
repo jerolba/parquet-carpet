@@ -1105,6 +1105,7 @@
 <li><code>BEST_EFFORT</code>: Try exact match first, then try snake_case</li>
 </ul>
 <p>Reading and writing a file, @Alias annotation has precedence over the strategy configuration.</p>
+<p>When reading, two fields of the same record can not be mapped to the same column. If, for example, a field is aliased with the name of a column and another field has that same name, or with <code>BEST_EFFORT</code> the fields <code>some_value</code> and <code>someValue</code> both match the column <code>some_value</code>, a <code>RecordTypeConversionException</code> is thrown naming both fields.</p>
 
 
 
