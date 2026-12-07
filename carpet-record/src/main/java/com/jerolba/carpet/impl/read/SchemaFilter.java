@@ -146,7 +146,9 @@ class SchemaFilter {
                             "To map record to Map, keys must be String: Map<String, Object>");
                 }
             }
-            throw new RecordTypeConversionException(recordComponent.getType().getName() + " is not a Java Record");
+            throw new RecordTypeConversionException("Column '" + column.path() + "' of '" + column.getClassName()
+                    + "' is a group, but field '" + recordComponent.getName() + "' is "
+                    + recordComponent.getType().getName() + " instead of a record, collection, map or Variant");
         }
         List<Type> projection = schema.getFields().stream()
                 .filter(f -> inProjection.containsKey(f.getName()))
