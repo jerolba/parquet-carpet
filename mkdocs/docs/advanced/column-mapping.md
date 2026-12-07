@@ -58,3 +58,5 @@ Available strategies reading a file are:
 - `BEST_EFFORT`: Try exact match first, then try snake_case
 
 Reading and writing a file, @Alias annotation has precedence over the strategy configuration.
+
+When reading, two fields of the same record can not be mapped to the same column. If, for example, a field is aliased with the name of a column and another field has that same name, or with `BEST_EFFORT` the fields `some_value` and `someValue` both match the column `some_value`, a `RecordTypeConversionException` is thrown naming both fields.
