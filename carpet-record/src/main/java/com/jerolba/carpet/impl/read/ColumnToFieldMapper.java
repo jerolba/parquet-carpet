@@ -30,6 +30,7 @@ import org.apache.parquet.schema.GroupType;
 import org.apache.parquet.schema.Type;
 
 import com.jerolba.carpet.FieldMatchingStrategy;
+import com.jerolba.carpet.RecordTypeConversionException;
 import com.jerolba.carpet.impl.AliasField;
 
 public class ColumnToFieldMapper {
@@ -58,6 +59,7 @@ public class ColumnToFieldMapper {
     private class RecordMapper {
 
         private final Map<String, NameMap> result = new HashMap<>();
+        private final Map<String, RecordComponent> componentByColumn = new HashMap<>();
         private final RecordComponent[] recordComponents;
         private final Map<String, Type> parquetIndexed;
 
@@ -72,6 +74,12 @@ public class ColumnToFieldMapper {
                     String toTest = mapper.apply(component);
                     Type type = parquetIndexed.get(toTest);
                     if (type != null) {
+                        RecordComponent previous = componentByColumn.put(type.getName(), component);
+                        if (previous != null) {
+                            throw new RecordTypeConversionException("Fields '" + previous.getName() + "' and '"
+                                    + component.getName() + "' of " + component.getDeclaringRecord().getName()
+                                    + " are mapped to the same column '" + type.getName() + "'");
+                        }
                         result.put(component.getName(), new NameMap(component, type));
                     }
                 }
