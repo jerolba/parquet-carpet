@@ -19,13 +19,10 @@ import static com.jerolba.carpet.impl.Parameterized.getParameterizedCollection;
 import static com.jerolba.carpet.impl.Parameterized.getParameterizedMap;
 import static com.jerolba.carpet.impl.read.PrimitiveConverterFactory.buildPrimitiveConverter;
 import static com.jerolba.carpet.impl.read.ReadReflection.collectionFactory;
-import static com.jerolba.carpet.impl.read.ReadReflection.findConstructor;
 import static com.jerolba.carpet.impl.read.ReadReflection.mapFactory;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.listType;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.mapType;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.RecordComponent;
 import java.util.Collection;
 import java.util.List;
@@ -60,12 +57,12 @@ class MainGroupConverter {
     class CarpetGroupConverter extends GroupConverter {
 
         private final Converter[] converters;
-        private final ConstructorParams constructor;
+        private final RecordConstructorParams constructor;
         private final Consumer<Object> groupConsumer;
 
         CarpetGroupConverter(GroupType schema, Class<?> groupClass, Consumer<Object> groupConsumer) {
             this.groupConsumer = groupConsumer;
-            this.constructor = new ConstructorParams(groupClass);
+            this.constructor = new RecordConstructorParams(groupClass);
 
             GroupFieldsMapper mapper = new GroupFieldsMapper(schema, groupClass, columnToFieldMapper);
             converters = new Converter[schema.getFields().size()];
@@ -74,13 +71,13 @@ class MainGroupConverter {
                 String name = schemaField.getName();
                 var recordComponent = mapper.getRecordComponent(name);
                 int idx = mapper.getIndex(name);
-                Consumer<Object> consumer = value -> constructor.set(idx, value);
-                converters[cont++] = converterFor(schemaField, constructor, mapper.getIndex(name), consumer,
+                Consumer<Object> consumer = constructor.consumer(idx);
+                converters[cont++] = converterFor(schemaField, constructor, idx, consumer,
                         recordComponent);
             }
         }
 
-        Converter converterFor(Type schemaField, ConstructorParams constructor, int index, Consumer<Object> consumer,
+        Converter converterFor(Type schemaField, RecordConstructorParams constructor, int index, Consumer<Object> consumer,
                 RecordComponent recordComponent) {
 
             if (schemaField.isRepetition(Repetition.REPEATED)) {
@@ -331,7 +328,7 @@ class MainGroupConverter {
      * </pre>
      *
      */
-    Converter createSingleLevelConverter(Type parquetField, ConstructorParams constructor,
+    Converter createSingleLevelConverter(Type parquetField, RecordConstructorParams constructor,
             int index, RecordComponent recordComponent) {
         var parameterized = getParameterizedCollection(recordComponent);
         var collectionFactory = collectionFactory(parameterized.getCollectionType());
@@ -360,61 +357,6 @@ class MainGroupConverter {
             return new CarpetGroupConverter(asGroupType, actualCollectionType, consumer);
         }
         throw new RecordTypeConversionException("Unexpected single level collection schema");
-    }
-
-    static class ConstructorParams extends ByConstructorBuild {
-
-        private final Constructor<?> constructor;
-
-        public ConstructorParams(Class<?> recordClass) {
-            super(createDefaultConstructorParams(recordClass.getRecordComponents()),
-                    new Object[recordClass.getRecordComponents().length]);
-            this.constructor = findConstructor(recordClass);
-        }
-
-        @Override
-        public Object create() {
-            try {
-                return constructor.newInstance(c);
-            } catch (InvocationTargetException e) {
-                // The record constructor failed, for example validating its arguments
-                Throwable cause = e.getCause();
-                if (cause instanceof Error error) {
-                    throw error;
-                }
-                throw new IllegalStateException("Error creating an instance of "
-                        + constructor.getDeclaringClass().getName() + ": " + cause, cause);
-            } catch (InstantiationException | IllegalAccessException | IllegalArgumentException e) {
-                throw new IllegalStateException("Can not create an instance of "
-                        + constructor.getDeclaringClass().getName(), e);
-            }
-        }
-
-        private static Object[] createDefaultConstructorParams(RecordComponent[] components) {
-            Object[] defaultParams = new Object[components.length];
-            for (int i = 0; i < components.length; i++) {
-                defaultParams[i] = null;
-                Class<?> type = components[i].getType();
-                if (type.isPrimitive()) {
-                    defaultParams[i] = getMissingParquetAttr(type);
-                }
-            }
-            return defaultParams;
-        }
-
-        private static Object getMissingParquetAttr(Class<?> type) {
-            return switch (type.getName()) {
-            case "byte" -> (byte) 0;
-            case "short" -> (short) 0;
-            case "int" -> 0;
-            case "long" -> 0L;
-            case "double" -> 0.0;
-            case "float" -> 0.0F;
-            case "boolean" -> false;
-            default -> null;
-            };
-        }
-
     }
 
 }

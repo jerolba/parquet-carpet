@@ -21,30 +21,30 @@ import org.apache.parquet.io.api.PrimitiveConverter;
 
 public class ToDoubleConverter extends PrimitiveConverter {
 
-    private final Consumer<Object> consumer;
+    private final PrimitiveSink.OfDouble sink;
 
     public ToDoubleConverter(Consumer<Object> consumer) {
-        this.consumer = consumer;
+        this.sink = PrimitiveSink.ofDouble(consumer);
     }
 
     @Override
     public void addLong(long value) {
-        consumer.accept((double) value);
+        sink.accept((double) value);
     }
 
     @Override
     public void addInt(int value) {
-        consumer.accept((double) value);
+        sink.accept((double) value);
     }
 
     @Override
     public void addDouble(double value) {
-        consumer.accept(value);
+        sink.accept(value);
     }
 
     @Override
     public void addFloat(float value) {
-        consumer.accept((double) value);
+        sink.accept((double) value);
     }
 
 }
