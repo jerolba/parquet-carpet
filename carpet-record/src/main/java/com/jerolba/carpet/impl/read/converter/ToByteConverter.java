@@ -21,20 +21,20 @@ import org.apache.parquet.io.api.PrimitiveConverter;
 
 public class ToByteConverter extends PrimitiveConverter {
 
-    private final Consumer<Object> consumer;
+    private final PrimitiveSink.OfByte sink;
 
     public ToByteConverter(Consumer<Object> consumer) {
-        this.consumer = consumer;
+        this.sink = PrimitiveSink.ofByte(consumer);
     }
 
     @Override
     public void addLong(long value) {
-        consumer.accept((byte) value);
+        sink.accept((byte) value);
     }
 
     @Override
     public void addInt(int value) {
-        consumer.accept((byte) value);
+        sink.accept((byte) value);
     }
 
 }

@@ -21,20 +21,20 @@ import org.apache.parquet.io.api.PrimitiveConverter;
 
 public class ToIntegerConverter extends PrimitiveConverter {
 
-    private final Consumer<Object> consumer;
+    private final PrimitiveSink.OfInt sink;
 
     public ToIntegerConverter(Consumer<Object> consumer) {
-        this.consumer = consumer;
+        this.sink = PrimitiveSink.ofInt(consumer);
     }
 
     @Override
     public void addLong(long value) {
-        consumer.accept((int) value);
+        sink.accept((int) value);
     }
 
     @Override
     public void addInt(int value) {
-        consumer.accept(value);
+        sink.accept(value);
     }
 
 }

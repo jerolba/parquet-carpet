@@ -21,15 +21,15 @@ import org.apache.parquet.io.api.PrimitiveConverter;
 
 public class BooleanConverter extends PrimitiveConverter {
 
-    private final Consumer<Object> consumer;
+    private final PrimitiveSink.OfBoolean sink;
 
     public BooleanConverter(Consumer<Object> consumer) {
-        this.consumer = consumer;
+        this.sink = PrimitiveSink.ofBoolean(consumer);
     }
 
     @Override
     public void addBoolean(boolean value) {
-        consumer.accept(value);
+        sink.accept(value);
     }
 
 }
