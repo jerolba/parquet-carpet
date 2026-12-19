@@ -43,6 +43,10 @@ import com.jerolba.carpet.impl.read.converter.PrimitiveSink;
  * The record is built by a single method handle that reads each argument from
  * its slot and calls the canonical constructor, so no intermediate
  * {@code Object[]} with boxed values is needed.
+ *
+ * The slot of each component and the method handle depend only on the record
+ * class, so they are computed once per class and shared by every reader. A new
+ * reader then reuses the code that the JIT already compiled for the handle.
  */
 final class RecordConstructorParams {
 
@@ -59,6 +63,13 @@ final class RecordConstructorParams {
     private static final MethodType FACTORY_TYPE = methodType(Object.class, Object[].class, int[].class,
             long[].class, double[].class, float[].class, boolean[].class);
 
+    private static final ClassValue<Layout> LAYOUTS = new ClassValue<>() {
+        @Override
+        protected Layout computeValue(Class<?> recordClass) {
+            return Layout.of(recordClass);
+        }
+    };
+
     private final Class<?> recordClass;
     private final int[] kinds;
     private final int[] slots;
@@ -74,22 +85,17 @@ final class RecordConstructorParams {
 
     RecordConstructorParams(Class<?> recordClass) {
         this.recordClass = recordClass;
-        Constructor<?> constructor = findConstructor(recordClass);
-        Class<?>[] types = constructor.getParameterTypes();
-        this.kinds = new int[types.length];
-        this.slots = new int[types.length];
-        int[] counts = new int[ARRAY_TYPES.length];
-        for (int i = 0; i < types.length; i++) {
-            kinds[i] = kindOf(types[i]);
-            slots[i] = counts[kinds[i]]++;
-        }
+        Layout layout = LAYOUTS.get(recordClass);
+        this.kinds = layout.kinds;
+        this.slots = layout.slots;
+        int[] counts = layout.counts;
         this.refs = new Object[counts[REF]];
         this.ints = new int[counts[INT]];
         this.longs = new long[counts[LONG]];
         this.doubles = new double[counts[DOUBLE]];
         this.floats = new float[counts[FLOAT]];
         this.booleans = new boolean[counts[BOOLEAN]];
-        this.factory = buildFactory(constructor, types);
+        this.factory = layout.factory;
     }
 
     /**
@@ -171,16 +177,51 @@ final class RecordConstructorParams {
     }
 
     /**
+     * Where each component of a record class is stored and how the record is
+     * built from there. It keeps no value of a row, so it is shared by every
+     * instance of the same record class. The arrays must not be modified.
+     */
+    private static final class Layout {
+
+        private final int[] kinds;
+        private final int[] slots;
+        private final int[] counts;
+        private final MethodHandle factory;
+
+        private Layout(int[] kinds, int[] slots, int[] counts, MethodHandle factory) {
+            this.kinds = kinds;
+            this.slots = slots;
+            this.counts = counts;
+            this.factory = factory;
+        }
+
+        static Layout of(Class<?> recordClass) {
+            Constructor<?> constructor = findConstructor(recordClass);
+            Class<?>[] types = constructor.getParameterTypes();
+            int[] kinds = new int[types.length];
+            int[] slots = new int[types.length];
+            int[] counts = new int[ARRAY_TYPES.length];
+            for (int i = 0; i < types.length; i++) {
+                kinds[i] = kindOf(types[i]);
+                slots[i] = counts[kinds[i]]++;
+            }
+            return new Layout(kinds, slots, counts, buildFactory(constructor, types, kinds, slots));
+        }
+    }
+
+    /**
      * Builds {@code (Object[], int[], long[], double[], float[], boolean[]) -> record}
      * from the canonical constructor, feeding each parameter from its slot.
      */
-    private MethodHandle buildFactory(Constructor<?> constructor, Class<?>[] types) {
+    private static MethodHandle buildFactory(Constructor<?> constructor, Class<?>[] types, int[] kinds,
+            int[] slots) {
         MethodHandle ctor;
         try {
             // findConstructor already made the constructor accessible
             ctor = MethodHandles.lookup().unreflectConstructor(constructor);
         } catch (IllegalAccessException e) {
-            throw new IllegalStateException("Can not create an instance of " + recordClass.getName(), e);
+            throw new IllegalStateException(
+                    "Can not create an instance of " + constructor.getDeclaringClass().getName(), e);
         }
         ctor = ctor.asType(ctor.type().changeReturnType(Object.class));
         MethodHandle[] getters = new MethodHandle[types.length];
