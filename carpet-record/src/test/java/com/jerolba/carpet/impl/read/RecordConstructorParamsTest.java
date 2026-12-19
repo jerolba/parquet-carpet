@@ -36,6 +36,9 @@ class RecordConstructorParamsTest {
     record Empty() {
     }
 
+    record Twin(long id, String name) {
+    }
+
     record Validated(int value) {
         Validated {
             if (value < 0) {
@@ -46,6 +49,43 @@ class RecordConstructorParamsTest {
 
     private static class PrivateRecordHolder {
         private record Hidden(long id, String name) {
+        }
+    }
+
+    @Nested
+    class SharedByRecordClass {
+
+        @Test
+        void instancesOfTheSameRecordClassDoNotShareValues() {
+            var first = new RecordConstructorParams(AllKinds.class);
+            var second = new RecordConstructorParams(AllKinds.class);
+            first.resetParams();
+            second.resetParams();
+
+            first.set(0, "first");
+            first.set(1, 1);
+            first.set(3, 1.5);
+            second.set(0, "second");
+            second.set(1, 2);
+            second.set(5, true);
+
+            assertEquals(new AllKinds("first", 1, 0L, 1.5, 0.0F, false, (short) 0, (byte) 0, null, null, 0, 0.0),
+                    first.create());
+            assertEquals(new AllKinds("second", 2, 0L, 0.0, 0.0F, true, (short) 0, (byte) 0, null, null, 0, 0.0),
+                    second.create());
+        }
+
+        @Test
+        void recordClassesWithTheSameComponentsAreBuiltByTheirOwnConstructor() {
+            var hidden = new RecordConstructorParams(PrivateRecordHolder.Hidden.class);
+            var twin = new RecordConstructorParams(Twin.class);
+            hidden.set(0, 1L);
+            hidden.set(1, "hidden");
+            twin.set(0, 2L);
+            twin.set(1, "twin");
+
+            assertEquals(new PrivateRecordHolder.Hidden(1L, "hidden"), hidden.create());
+            assertEquals(new Twin(2L, "twin"), twin.create());
         }
     }
 
