@@ -30,14 +30,14 @@ Add the dependency to your project:
     <dependency>
         <groupId>com.jerolba</groupId>
         <artifactId>carpet-record</artifactId>
-        <version>0.8.2</version>
+        <version>0.9.0</version>
     </dependency>
     ```
 
 === "Gradle"
 
     ```xml
-    implementation 'com.jerolba:carpet-record:0.8.2'
+    implementation 'com.jerolba:carpet-record:0.9.0'
     ```
 
 Write and read your data:

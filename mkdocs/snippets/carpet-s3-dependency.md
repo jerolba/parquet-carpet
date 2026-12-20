@@ -4,12 +4,12 @@
     <dependency>
         <groupId>com.jerolba</groupId>
         <artifactId>carpet-s3</artifactId>
-        <version>0.8.2</version>
+        <version>0.9.0</version>
     </dependency>
     ```
 
 === "Gradle"
 
     ```xml
-    implementation 'com.jerolba:carpet-s3:0.8.2'
+    implementation 'com.jerolba:carpet-s3:0.9.0'
     ```
