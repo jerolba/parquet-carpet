@@ -17,13 +17,19 @@ package com.jerolba.carpet.impl.read.converter;
 
 import java.util.function.Consumer;
 
-import org.apache.parquet.io.api.PrimitiveConverter;
+import org.apache.parquet.column.Dictionary;
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 
-public class ToDoubleConverter extends PrimitiveConverter {
+/**
+ * Converts a numeric column to {@code double}, or to {@link Double} when the
+ * consumer is not a {@link PrimitiveSink.OfDouble}.
+ */
+public class ToDoubleConverter extends BoxedDictionaryConverter {
 
     private final PrimitiveSink.OfDouble sink;
 
-    public ToDoubleConverter(Consumer<Object> consumer) {
+    public ToDoubleConverter(Consumer<Object> consumer, PrimitiveTypeName columnType) {
+        super(consumer, columnType, !(consumer instanceof PrimitiveSink.OfDouble));
         this.sink = PrimitiveSink.ofDouble(consumer);
     }
 
@@ -45,6 +51,17 @@ public class ToDoubleConverter extends PrimitiveConverter {
     @Override
     public void addFloat(float value) {
         sink.accept((double) value);
+    }
+
+    @Override
+    protected Object decode(Dictionary dictionary, int id) {
+        return switch (columnType) {
+        case DOUBLE -> dictionary.decodeToDouble(id);
+        case FLOAT -> (double) dictionary.decodeToFloat(id);
+        case INT32 -> (double) dictionary.decodeToInt(id);
+        case INT64 -> (double) dictionary.decodeToLong(id);
+        default -> throw unsupported("Double");
+        };
     }
 
 }

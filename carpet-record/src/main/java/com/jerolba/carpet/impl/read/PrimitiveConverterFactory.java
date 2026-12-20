@@ -46,8 +46,8 @@ class PrimitiveConverterFactory {
         }
         PrimitiveTypeName type = parquetField.asPrimitiveType().getPrimitiveTypeName();
         var converter = switch (type) {
-        case INT32, INT64 -> buildFromIntConverter(consumer, javaType);
-        case FLOAT, DOUBLE -> buildFromDecimalConverter(consumer, javaType);
+        case INT32, INT64 -> buildFromIntConverter(consumer, javaType, type);
+        case FLOAT, DOUBLE -> buildFromDecimalConverter(consumer, javaType, type);
         case BOOLEAN -> buildFromBooleanConverter(consumer, javaType);
         case BINARY -> buildFromBinaryConverter(consumer, javaType);
         case FIXED_LEN_BYTE_ARRAY, INT96 -> throw new RecordTypeConversionException(
@@ -60,12 +60,13 @@ class PrimitiveConverterFactory {
         return converter;
     }
 
-    private static Converter buildFromIntConverter(Consumer<Object> consumer, JavaType type) {
+    private static Converter buildFromIntConverter(Consumer<Object> consumer, JavaType type,
+            PrimitiveTypeName columnType) {
         if (type.isInteger()) {
-            return new ToIntegerConverter(consumer);
+            return new ToIntegerConverter(consumer, columnType);
         }
         if (type.isLong()) {
-            return new ToLongConverter(consumer);
+            return new ToLongConverter(consumer, columnType);
         }
         if (type.isShort()) {
             return new ToShortConverter(consumer);
@@ -74,20 +75,21 @@ class PrimitiveConverterFactory {
             return new ToByteConverter(consumer);
         }
         if (type.isDouble()) {
-            return new ToDoubleConverter(consumer);
+            return new ToDoubleConverter(consumer, columnType);
         }
         if (type.isFloat()) {
-            return new ToFloatConverter(consumer);
+            return new ToFloatConverter(consumer, columnType);
         }
         return null;
     }
 
-    private static Converter buildFromDecimalConverter(Consumer<Object> consumer, JavaType type) {
+    private static Converter buildFromDecimalConverter(Consumer<Object> consumer, JavaType type,
+            PrimitiveTypeName columnType) {
         if (type.isFloat()) {
-            return new ToFloatConverter(consumer);
+            return new ToFloatConverter(consumer, columnType);
         }
         if (type.isDouble()) {
-            return new ToDoubleConverter(consumer);
+            return new ToDoubleConverter(consumer, columnType);
         }
         return null;
     }

@@ -17,13 +17,19 @@ package com.jerolba.carpet.impl.read.converter;
 
 import java.util.function.Consumer;
 
-import org.apache.parquet.io.api.PrimitiveConverter;
+import org.apache.parquet.column.Dictionary;
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 
-public class ToIntegerConverter extends PrimitiveConverter {
+/**
+ * Converts a numeric column to {@code int}, or to {@link Integer} when the
+ * consumer is not a {@link PrimitiveSink.OfInt}.
+ */
+public class ToIntegerConverter extends BoxedDictionaryConverter {
 
     private final PrimitiveSink.OfInt sink;
 
-    public ToIntegerConverter(Consumer<Object> consumer) {
+    public ToIntegerConverter(Consumer<Object> consumer, PrimitiveTypeName columnType) {
+        super(consumer, columnType, !(consumer instanceof PrimitiveSink.OfInt));
         this.sink = PrimitiveSink.ofInt(consumer);
     }
 
@@ -35,6 +41,15 @@ public class ToIntegerConverter extends PrimitiveConverter {
     @Override
     public void addInt(int value) {
         sink.accept(value);
+    }
+
+    @Override
+    protected Object decode(Dictionary dictionary, int id) {
+        return switch (columnType) {
+        case INT32 -> dictionary.decodeToInt(id);
+        case INT64 -> (int) dictionary.decodeToLong(id);
+        default -> throw unsupported("Integer");
+        };
     }
 
 }

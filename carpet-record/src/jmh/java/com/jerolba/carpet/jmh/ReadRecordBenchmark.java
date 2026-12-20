@@ -54,6 +54,9 @@ public class ReadRecordBenchmark {
 
     public static final int ROWS = 500_000;
 
+    /** Distinct values per column of {@link #boxedDictionaryFile}. */
+    public static final int DISTINCT = 1_000;
+
     public record Numeric(long id, int count, long timestamp, double price, double amount,
             float ratio, boolean active, short code, byte flag, int quantity) {
     }
@@ -68,6 +71,7 @@ public class ReadRecordBenchmark {
     private File numericFile;
     private File mixedFile;
     private File boxedFile;
+    private File boxedDictionaryFile;
 
     @Setup(Level.Trial)
     public void setup() throws IOException {
@@ -102,11 +106,31 @@ public class ReadRecordBenchmark {
         }
     }
 
+    /**
+     * Same record as {@link #boxedFile}, with at most {@link #DISTINCT} values per
+     * column, so the columns stay dictionary encoded. Values are outside the
+     * range that {@code Integer.valueOf} and {@code Long.valueOf} cache.
+     */
+    @Setup(Level.Trial)
+    public void setupDictionary() throws IOException {
+        Random rnd = new Random(42);
+        boxedDictionaryFile = Files.createTempFile("boxedDictionary", ".parquet").toFile();
+        try (OutputStream os = new FileOutputStream(boxedDictionaryFile);
+                var writer = new CarpetWriter<>(os, Boxed.class)) {
+            for (int i = 0; i < ROWS; i++) {
+                int v = 1_000 + rnd.nextInt(DISTINCT);
+                writer.write(new Boxed(v * 1_000_003L, v, v * 7_919L, v / 7.0, v * 3.5, v / 3.0F,
+                        rnd.nextBoolean(), (short) v, (byte) v, v + rnd.nextInt(2)));
+            }
+        }
+    }
+
     @TearDown(Level.Trial)
     public void tearDown() {
         numericFile.delete();
         mixedFile.delete();
         boxedFile.delete();
+        boxedDictionaryFile.delete();
     }
 
     @Benchmark
@@ -126,6 +150,13 @@ public class ReadRecordBenchmark {
     @Benchmark
     public void readBoxed(Blackhole bh) {
         for (Boxed row : new CarpetReader<>(boxedFile, Boxed.class)) {
+            bh.consume(row);
+        }
+    }
+
+    @Benchmark
+    public void readBoxedDictionary(Blackhole bh) {
+        for (Boxed row : new CarpetReader<>(boxedDictionaryFile, Boxed.class)) {
             bh.consume(row);
         }
     }

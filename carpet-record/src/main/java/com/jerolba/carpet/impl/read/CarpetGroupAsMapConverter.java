@@ -106,10 +106,10 @@ public class CarpetGroupAsMapConverter extends GroupConverter {
         }
         PrimitiveTypeName type = parquetField.asPrimitiveType().getPrimitiveTypeName();
         return switch (type) {
-        case INT32 -> new ToIntegerConverter(consumer);
-        case INT64 -> new ToLongConverter(consumer);
-        case FLOAT -> new ToFloatConverter(consumer);
-        case DOUBLE -> new ToDoubleConverter(consumer);
+        case INT32 -> new ToIntegerConverter(consumer, type);
+        case INT64 -> new ToLongConverter(consumer, type);
+        case FLOAT -> new ToFloatConverter(consumer, type);
+        case DOUBLE -> new ToDoubleConverter(consumer, type);
         case BOOLEAN -> new BooleanConverter(consumer);
         case BINARY -> new BinaryConverter(consumer);
         case FIXED_LEN_BYTE_ARRAY, INT96 -> throw new RecordTypeConversionException(
