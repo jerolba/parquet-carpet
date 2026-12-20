@@ -48,7 +48,7 @@ import com.jerolba.carpet.impl.read.converter.PrimitiveSink;
  * class, so they are computed once per class and shared by every reader. A new
  * reader then reuses the code that the JIT already compiled for the handle.
  */
-final class RecordConstructorParams {
+final class RecordConstructorParams implements ConstructorParams {
 
     private static final int REF = 0;
     private static final int INT = 1;
@@ -102,7 +102,8 @@ final class RecordConstructorParams {
      * Returns the consumer that writes the value of a component. For primitive
      * components it also implements the {@link PrimitiveSink} of its type.
      */
-    Consumer<Object> consumer(int idx) {
+    @Override
+    public Consumer<Object> consumer(int idx) {
         int slot = slots[idx];
         return switch (kinds[idx]) {
         case INT -> new IntSlot(slot);
@@ -114,7 +115,8 @@ final class RecordConstructorParams {
         };
     }
 
-    void set(int idx, Object value) {
+    @Override
+    public void set(int idx, Object value) {
         int slot = slots[idx];
         switch (kinds[idx]) {
         case INT -> ints[slot] = ((Number) value).intValue();
@@ -126,7 +128,8 @@ final class RecordConstructorParams {
         }
     }
 
-    Object get(int idx) {
+    @Override
+    public Object get(int idx) {
         int slot = slots[idx];
         return switch (kinds[idx]) {
         case INT -> ints[slot];
@@ -141,7 +144,8 @@ final class RecordConstructorParams {
     /**
      * Restores the values of a missing column: null, or zero for primitives.
      */
-    void resetParams() {
+    @Override
+    public void resetParams() {
         Arrays.fill(refs, null);
         Arrays.fill(ints, 0);
         Arrays.fill(longs, 0L);
@@ -150,7 +154,8 @@ final class RecordConstructorParams {
         Arrays.fill(booleans, false);
     }
 
-    Object create() {
+    @Override
+    public Object create() {
         try {
             return (Object) factory.invokeExact(refs, ints, longs, doubles, floats, booleans);
         } catch (Error e) {

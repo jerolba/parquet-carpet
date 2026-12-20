@@ -52,6 +52,7 @@ import com.jerolba.carpet.model.ByteType;
 import com.jerolba.carpet.model.CollectionType;
 import com.jerolba.carpet.model.DoubleType;
 import com.jerolba.carpet.model.FieldType;
+import com.jerolba.carpet.model.FieldTypes;
 import com.jerolba.carpet.model.FloatType;
 import com.jerolba.carpet.model.IntegerType;
 import com.jerolba.carpet.model.LongType;
@@ -82,7 +83,7 @@ class ReadRecordModelGroupConverter {
         private final Consumer<Object> groupConsumer;
         private final Map<String, FieldNameType> indexedModel = new HashMap<>();
         private final Map<String, Integer> mapper = new HashMap<>();
-        private final ConstructorParamsHolder constructor;
+        private final ConstructorParams constructor;
         private final Converter[] converters;
 
         public ConstructorGroupConverter(GroupType schema, ValueObjectReadRecordModelType<?> readModel,
@@ -93,9 +94,7 @@ class ReadRecordModelGroupConverter {
                 indexedModel.put(field.parquetFieldName(), field);
                 mapper.put(field.parquetFieldName(), constructorIdx++);
             }
-            List<FieldType> components = readModel.getFields().stream().map(FieldNameType::fieldType).toList();
-            this.constructor = new ConstructorParamsHolder(components, readModel.getConstructor(),
-                    readModel.getClassType());
+            this.constructor = constructorParams(readModel);
             this.converters = new Converter[schema.getFields().size()];
 
             int cont = 0;
@@ -103,12 +102,12 @@ class ReadRecordModelGroupConverter {
                 String name = schemaField.getName();
                 FieldNameType readField = indexedModel.get(name);
                 int idx = mapper.get(name);
-                Consumer<Object> consumer = value -> constructor.set(idx, value);
+                Consumer<Object> consumer = constructor.consumer(idx);
                 converters[cont++] = converterFor(schemaField, constructor, idx, consumer, readField);
             }
         }
 
-        Converter converterFor(Type schemaField, ConstructorParamsHolder constructor, int index,
+        Converter converterFor(Type schemaField, ConstructorParams constructor, int index,
                 Consumer<Object> consumer, FieldNameType readField) {
             if (schemaField.isRepetition(Repetition.REPEATED)) {
                 return createSingleLevelConverter(schemaField, constructor, index, readField);
@@ -136,6 +135,31 @@ class ReadRecordModelGroupConverter {
             groupConsumer.accept(currentRecord);
         }
 
+    }
+
+    /**
+     * A record built by its canonical constructor keeps its values in typed slots,
+     * as when it is read by reflection, so primitive components are not boxed. The
+     * validation of the model guarantees that each field matches the component at
+     * the same position. Any other constructor function receives an
+     * {@code Object[]}.
+     */
+    private static ConstructorParams constructorParams(ValueObjectReadRecordModelType<?> readModel) {
+        Class<?> targetClass = readModel.getClassType();
+        if (isCanonicalConstructor(readModel.getConstructor(), targetClass)) {
+            return new RecordConstructorParams(targetClass);
+        }
+        List<FieldType> fields = readModel.getFields().stream().map(FieldNameType::fieldType).toList();
+        return new ConstructorParamsHolder(fields, readModel.getConstructor(), targetClass);
+    }
+
+    /**
+     * {@link FieldTypes#canonicalConstructor(Class)} returns the same function for
+     * each record class, so identity tells whether the model uses it.
+     */
+    private static boolean isCanonicalConstructor(Function<Object[], ?> constructor, Class<?> targetClass) {
+        return targetClass != null && targetClass.isRecord()
+                && constructor == FieldTypes.canonicalConstructor(targetClass);
     }
 
     private static class SetterGroupConverter extends GroupConverter {
@@ -345,7 +369,7 @@ class ReadRecordModelGroupConverter {
      * </pre>
      *
      */
-    private static Converter createSingleLevelConverter(Type parquetField, ConstructorParamsHolder constructor,
+    private static Converter createSingleLevelConverter(Type parquetField, ConstructorParams constructor,
             int index, FieldNameType readField) {
         if (readField.fieldType() instanceof CollectionType coll) {
             var collectionFactory = collectionFactory(coll.implementation());
@@ -475,16 +499,48 @@ class ReadRecordModelGroupConverter {
 
     }
 
-    private static class ConstructorParamsHolder extends ByConstructorBuild {
+    /**
+     * Accumulates the values of the current row in a single {@code Object[]} that is
+     * reused for every row: {@link #resetParams()} restores the defaults and the
+     * converters write each value by index.
+     *
+     * {@link #create()} hands that array directly to the constructor function,
+     * which reads it while building the instance, so no defensive copy is made per
+     * row.
+     */
+    private static class ConstructorParamsHolder implements ConstructorParams {
 
+        private final Object[] defaultParamsValues;
+        private final Object[] c;
         private final Function<Object[], ?> constructor;
         private final Class<?> targetClass;
 
         public ConstructorParamsHolder(List<FieldType> fields, Function<Object[], ?> constructor,
                 Class<?> targetClass) {
-            super(createDefaultConstructorParams(fields, targetClass), new Object[fields.size()]);
+            this.defaultParamsValues = createDefaultConstructorParams(fields, targetClass);
+            this.c = new Object[fields.size()];
             this.constructor = constructor;
             this.targetClass = targetClass;
+        }
+
+        @Override
+        public Consumer<Object> consumer(int idx) {
+            return value -> c[idx] = value;
+        }
+
+        @Override
+        public void set(int idx, Object value) {
+            c[idx] = value;
+        }
+
+        @Override
+        public Object get(int idx) {
+            return c[idx];
+        }
+
+        @Override
+        public void resetParams() {
+            System.arraycopy(defaultParamsValues, 0, c, 0, defaultParamsValues.length);
         }
 
         @Override

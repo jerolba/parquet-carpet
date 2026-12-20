@@ -20,6 +20,7 @@ import static com.jerolba.carpet.model.FieldTypes.STRING;
 import static com.jerolba.carpet.model.FieldTypes.canonicalConstructor;
 import static com.jerolba.carpet.model.FieldTypes.readRecordModel;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -111,6 +112,15 @@ class ReadRecordModelTypeTest {
                     .withField("name", STRING.fieldId(1), PairBean::setName)
                     .withField("value", INTEGER.fieldId(2), PairBean::setValue));
         }
+    }
+
+    record Canonical(int value) {
+    }
+
+    // The reader recognizes the canonical constructor of a model by identity
+    @Test
+    void canonicalConstructorIsTheSameFunctionForEachRecordClass() {
+        assertSame(canonicalConstructor(Canonical.class), canonicalConstructor(Canonical.class));
     }
 
 }

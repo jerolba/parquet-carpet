@@ -122,6 +122,59 @@ class ValueObjectReadRecordModelTest {
     }
 
     @Nested
+    class ConstructorArguments {
+
+        record Nullable(Integer i, Long l, Double d, String s) {
+        }
+
+        record Primitives(int i, long l, double d, String s) {
+        }
+
+        private String writeNullable() throws IOException {
+            var file = ParquetReaderTest.getTestFilePath("readModelConstructorArguments");
+            try (var writer = new CarpetWriter<>(new FileSystemOutputFile(new File(file)), Nullable.class)) {
+                writer.write(new Nullable(1, 2L, 3.5, "a"));
+                writer.write(new Nullable(null, null, null, null));
+                writer.write(new Nullable(4, 5L, 6.5, "b"));
+            }
+            return file;
+        }
+
+        @Test
+        void canonicalConstructorReadsPrimitivesWithDefaultsForNulls() throws IOException {
+            var file = writeNullable();
+            var model = readRecordModel(Primitives.class)
+                    .valueObjectType(canonicalConstructor(Primitives.class))
+                    .withField("i", INTEGER.notNull())
+                    .withField("l", LONG.notNull())
+                    .withField("d", DOUBLE.notNull())
+                    .withField("s", STRING);
+
+            var reader = new CarpetReader<>(new File(file), Primitives.class).withReadRecordModel(model);
+
+            assertEquals(List.of(new Primitives(1, 2L, 3.5, "a"), new Primitives(0, 0L, 0.0, null),
+                    new Primitives(4, 5L, 6.5, "b")), reader.toList());
+        }
+
+        @Test
+        void customConstructorFunctionReceivesTheValuesInAnArray() throws IOException {
+            var file = writeNullable();
+            var model = readRecordModel(Primitives.class)
+                    .valueObjectType(args -> new Primitives((Integer) args[0] * 10, (Long) args[1] * 10,
+                            (Double) args[2] * 10, args[3] == null ? "none" : (String) args[3]))
+                    .withField("i", INTEGER.notNull())
+                    .withField("l", LONG.notNull())
+                    .withField("d", DOUBLE.notNull())
+                    .withField("s", STRING);
+
+            var reader = new CarpetReader<>(new File(file), Primitives.class).withReadRecordModel(model);
+
+            assertEquals(List.of(new Primitives(10, 20L, 35.0, "a"), new Primitives(0, 0L, 0.0, "none"),
+                    new Primitives(40, 50L, 65.0, "b")), reader.toList());
+        }
+    }
+
+    @Nested
     class ReadModelValidation {
 
         record Person(String name) {
