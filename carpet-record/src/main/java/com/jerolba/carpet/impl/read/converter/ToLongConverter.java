@@ -17,13 +17,19 @@ package com.jerolba.carpet.impl.read.converter;
 
 import java.util.function.Consumer;
 
-import org.apache.parquet.io.api.PrimitiveConverter;
+import org.apache.parquet.column.Dictionary;
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 
-public class ToLongConverter extends PrimitiveConverter {
+/**
+ * Converts a numeric column to {@code long}, or to {@link Long} when the
+ * consumer is not a {@link PrimitiveSink.OfLong}.
+ */
+public class ToLongConverter extends BoxedDictionaryConverter {
 
     private final PrimitiveSink.OfLong sink;
 
-    public ToLongConverter(Consumer<Object> consumer) {
+    public ToLongConverter(Consumer<Object> consumer, PrimitiveTypeName columnType) {
+        super(consumer, columnType, !(consumer instanceof PrimitiveSink.OfLong));
         this.sink = PrimitiveSink.ofLong(consumer);
     }
 
@@ -35,6 +41,15 @@ public class ToLongConverter extends PrimitiveConverter {
     @Override
     public void addLong(long value) {
         sink.accept(value);
+    }
+
+    @Override
+    protected Object decode(Dictionary dictionary, int id) {
+        return switch (columnType) {
+        case INT64 -> dictionary.decodeToLong(id);
+        case INT32 -> (long) dictionary.decodeToInt(id);
+        default -> throw unsupported("Long");
+        };
     }
 
 }

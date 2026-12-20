@@ -17,13 +17,19 @@ package com.jerolba.carpet.impl.read.converter;
 
 import java.util.function.Consumer;
 
-import org.apache.parquet.io.api.PrimitiveConverter;
+import org.apache.parquet.column.Dictionary;
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 
-public class ToFloatConverter extends PrimitiveConverter {
+/**
+ * Converts a numeric column to {@code float}, or to {@link Float} when the
+ * consumer is not a {@link PrimitiveSink.OfFloat}.
+ */
+public class ToFloatConverter extends BoxedDictionaryConverter {
 
     private final PrimitiveSink.OfFloat sink;
 
-    public ToFloatConverter(Consumer<Object> consumer) {
+    public ToFloatConverter(Consumer<Object> consumer, PrimitiveTypeName columnType) {
+        super(consumer, columnType, !(consumer instanceof PrimitiveSink.OfFloat));
         this.sink = PrimitiveSink.ofFloat(consumer);
     }
 
@@ -45,6 +51,17 @@ public class ToFloatConverter extends PrimitiveConverter {
     @Override
     public void addInt(int value) {
         sink.accept((float) value);
+    }
+
+    @Override
+    protected Object decode(Dictionary dictionary, int id) {
+        return switch (columnType) {
+        case FLOAT -> dictionary.decodeToFloat(id);
+        case DOUBLE -> (float) dictionary.decodeToDouble(id);
+        case INT32 -> (float) dictionary.decodeToInt(id);
+        case INT64 -> (float) dictionary.decodeToLong(id);
+        default -> throw unsupported("Float");
+        };
     }
 
 }
