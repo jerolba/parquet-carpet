@@ -51,7 +51,7 @@ import com.jerolba.carpet.annotation.ParquetGeometry;
 import com.jerolba.carpet.annotation.ParquetJson;
 import com.jerolba.carpet.annotation.PrecisionScale;
 
-//Verification with Avro is done considering that parser can not read List > element structures correctly
+// Verification with Avro uses its standard mapping for three-level lists
 class CarpetWriterCollectionThreeLevelTest {
 
     private final GeometryFactory geomFactory = new GeometryFactory();
@@ -75,13 +75,10 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("ids");
-            assertEquals(1, ids.get(0).get("element"));
-            assertEquals(2, ids.get(1).get("element"));
-            assertEquals(3, ids.get(2).get("element"));
-            List<GenericRecord> amount = (List<GenericRecord>) avroRecord.get("amount");
-            assertEquals(1.2, amount.get(0).get("element"));
-            assertEquals(3.2, amount.get(1).get("element"));
+            List<Integer> ids = (List<Integer>) avroRecord.get("ids");
+            assertEquals(List.of(1, 2, 3), ids);
+            List<Double> amount = (List<Double>) avroRecord.get("amount");
+            assertEquals(List.of(1.2, 3.2), amount);
         }
 
         try (var carpetReader = writerTest.getCarpetReader()) {
@@ -103,10 +100,10 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<Utf8> ids = (List<Utf8>) avroRecord.get("values");
             assertEquals(2, ids.size());
-            assertEquals("foo", ids.get(0).get("element").toString());
-            assertEquals("bar", ids.get(1).get("element").toString());
+            assertEquals("foo", ids.get(0).toString());
+            assertEquals("bar", ids.get(1).toString());
         }
         try (var carpetReader = writerTest.getCarpetReader()) {
             assertEquals(rec, carpetReader.read());
@@ -127,10 +124,10 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<Utf8> ids = (List<Utf8>) avroRecord.get("values");
             assertEquals(2, ids.size());
-            assertEquals("FOO", ids.get(0).get("element").toString());
-            assertEquals("BAR", ids.get(1).get("element").toString());
+            assertEquals("FOO", ids.get(0).toString());
+            assertEquals("BAR", ids.get(1).toString());
         }
         try (var carpetReader = writerTest.getCarpetReader()) {
             assertEquals(rec, carpetReader.read());
@@ -158,10 +155,10 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<Utf8> ids = (List<Utf8>) avroRecord.get("values");
             assertEquals(2, ids.size());
-            assertEquals("FOO", ids.get(0).get("element").toString());
-            assertEquals("BAR", ids.get(1).get("element").toString());
+            assertEquals("FOO", ids.get(0).toString());
+            assertEquals("BAR", ids.get(1).toString());
         }
         try (var carpetReader = writerTest.getCarpetReader()) {
             assertEquals(rec, carpetReader.read());
@@ -218,11 +215,11 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<ByteBuffer> ids = (List<ByteBuffer>) avroRecord.get("values");
             assertEquals(2, ids.size());
             // Avro does not support JSON, so we need to convert it to a string
-            assertEquals(rec.values().get(0), new String(((ByteBuffer) ids.get(0).get("element")).array(), "UTF-8"));
-            assertEquals(rec.values().get(1), new String(((ByteBuffer) ids.get(1).get("element")).array(), "UTF-8"));
+            assertEquals(rec.values().get(0), new String(ids.get(0).array(), "UTF-8"));
+            assertEquals(rec.values().get(1), new String(ids.get(1).array(), "UTF-8"));
         }
         try (var carpetReader = writerTest.getCarpetReader()) {
             assertEquals(rec, carpetReader.read());
@@ -246,14 +243,14 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<ByteBuffer> ids = (List<ByteBuffer>) avroRecord.get("values");
             assertEquals(2, ids.size());
-            byte[] fromAvro1 = ((ByteBuffer) ids.get(0).get("element")).array();
+            byte[] fromAvro1 = ids.get(0).array();
             assertEquals(binary1.length, fromAvro1.length);
             for (int i = 0; i < binary1.length; i++) {
                 assertEquals(binary1[i], fromAvro1[i]);
             }
-            byte[] fromAvro2 = ((ByteBuffer) ids.get(1).get("element")).array();
+            byte[] fromAvro2 = ids.get(1).array();
             assertEquals(binary2.length, fromAvro2.length);
             for (int i = 0; i < binary2.length; i++) {
                 assertEquals(binary2[i], fromAvro2[i]);
@@ -281,15 +278,15 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<ByteBuffer> ids = (List<ByteBuffer>) avroRecord.get("values");
             assertEquals(2, ids.size());
             // Avro does not support BSON
-            byte[] fromAvro1 = ((ByteBuffer) ids.get(0).get("element")).array();
+            byte[] fromAvro1 = ids.get(0).array();
             assertEquals(mockBson1.length, fromAvro1.length);
             for (int i = 0; i < mockBson1.length; i++) {
                 assertEquals(mockBson1[i], fromAvro1[i]);
             }
-            byte[] fromAvro2 = ((ByteBuffer) ids.get(1).get("element")).array();
+            byte[] fromAvro2 = ids.get(1).array();
             assertEquals(mockBson2.length, fromAvro2.length);
             for (int i = 0; i < mockBson2.length; i++) {
                 assertEquals(mockBson2[i], fromAvro2[i]);
@@ -319,15 +316,15 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<ByteBuffer> ids = (List<ByteBuffer>) avroRecord.get("values");
             assertEquals(2, ids.size());
             // Avro does not support Geometry
-            byte[] fromAvro1 = ((ByteBuffer) ids.get(0).get("element")).array();
+            byte[] fromAvro1 = ids.get(0).array();
             assertEquals(point1.length(), fromAvro1.length);
             for (int i = 0; i < point1.length(); i++) {
                 assertEquals(point1.getBytes()[i], fromAvro1[i]);
             }
-            byte[] fromAvro2 = ((ByteBuffer) ids.get(1).get("element")).array();
+            byte[] fromAvro2 = ids.get(1).array();
             assertEquals(point2.length(), fromAvro2.length);
             for (int i = 0; i < point2.length(); i++) {
                 assertEquals(point2.getBytes()[i], fromAvro2[i]);
@@ -355,16 +352,16 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<ByteBuffer> ids = (List<ByteBuffer>) avroRecord.get("values");
             assertEquals(2, ids.size());
             // Avro does not support Geometry
-            byte[] fromAvro1 = ((ByteBuffer) ids.get(0).get("element")).array();
+            byte[] fromAvro1 = ids.get(0).array();
             byte[] wkb1 = wkbWriter.write(point1);
             assertEquals(wkb1.length, fromAvro1.length);
             for (int i = 0; i < wkb1.length; i++) {
                 assertEquals(wkb1[i], fromAvro1[i]);
             }
-            byte[] fromAvro2 = ((ByteBuffer) ids.get(1).get("element")).array();
+            byte[] fromAvro2 = ids.get(1).array();
             byte[] wkb2 = wkbWriter.write(point2);
             assertEquals(wkb2.length, fromAvro2.length);
             for (int i = 0; i < wkb2.length; i++) {
@@ -395,15 +392,15 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<ByteBuffer> ids = (List<ByteBuffer>) avroRecord.get("values");
             assertEquals(2, ids.size());
             // Avro does not support Geography
-            byte[] fromAvro1 = ((ByteBuffer) ids.get(0).get("element")).array();
+            byte[] fromAvro1 = ids.get(0).array();
             assertEquals(point1.length(), fromAvro1.length);
             for (int i = 0; i < point1.length(); i++) {
                 assertEquals(point1.getBytes()[i], fromAvro1[i]);
             }
-            byte[] fromAvro2 = ((ByteBuffer) ids.get(1).get("element")).array();
+            byte[] fromAvro2 = ids.get(1).array();
             assertEquals(point2.length(), fromAvro2.length);
             for (int i = 0; i < point2.length(); i++) {
                 assertEquals(point2.getBytes()[i], fromAvro2[i]);
@@ -431,16 +428,16 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
 
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
+            List<ByteBuffer> ids = (List<ByteBuffer>) avroRecord.get("values");
             assertEquals(2, ids.size());
             // Avro does not support Geometry
-            byte[] fromAvro1 = ((ByteBuffer) ids.get(0).get("element")).array();
+            byte[] fromAvro1 = ids.get(0).array();
             byte[] wkb1 = wkbWriter.write(point1);
             assertEquals(wkb1.length, fromAvro1.length);
             for (int i = 0; i < wkb1.length; i++) {
                 assertEquals(wkb1[i], fromAvro1[i]);
             }
-            byte[] fromAvro2 = ((ByteBuffer) ids.get(1).get("element")).array();
+            byte[] fromAvro2 = ids.get(1).array();
             byte[] wkb2 = wkbWriter.write(point2);
             assertEquals(wkb2.length, fromAvro2.length);
             for (int i = 0; i < wkb2.length; i++) {
@@ -472,13 +469,13 @@ class CarpetWriterCollectionThreeLevelTest {
             List<GenericRecord> values = (List<GenericRecord>) avroRecord.get("values");
             assertEquals(2, values.size());
 
-            GenericRecord var1 = (GenericRecord) values.get(0).get("element");
+            GenericRecord var1 = values.get(0);
             Variant readVariant1 = new Variant(
                     (ByteBuffer) var1.get("value"),
                     (ByteBuffer) var1.get("metadata"));
             assertMatchesVariantWithNestedFields(readVariant1);
 
-            GenericRecord var2 = (GenericRecord) values.get(1).get("element");
+            GenericRecord var2 = values.get(1);
             Variant readVariant2 = new Variant(
                     (ByteBuffer) var2.get("value"),
                     (ByteBuffer) var2.get("metadata"));
@@ -507,13 +504,13 @@ class CarpetWriterCollectionThreeLevelTest {
         try (var avroReader = writerTest.getAvroGenericRecordReader()) {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.id(), avroRecord.get("id").toString());
-            List<GenericRecord> mainArray = (List<GenericRecord>) avroRecord.get("values");
+            List<List<Integer>> mainArray = (List<List<Integer>>) avroRecord.get("values");
             assertEquals(1, mainArray.size());
-            List<GenericRecord> nestedArray = (List<GenericRecord>) mainArray.get(0).get("element");
+            List<Integer> nestedArray = mainArray.get(0);
             assertEquals(3, nestedArray.size());
-            assertEquals(1, nestedArray.get(0).get("element"));
-            assertEquals(2, nestedArray.get(1).get("element"));
-            assertEquals(3, nestedArray.get(2).get("element"));
+            assertEquals(1, nestedArray.get(0));
+            assertEquals(2, nestedArray.get(1));
+            assertEquals(3, nestedArray.get(2));
         }
 
         try (var carpetReader = writerTest.getCarpetReader()) {
@@ -538,10 +535,10 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
             List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("ids");
-            GenericRecord child = (GenericRecord) ids.get(0).get("element");
+            GenericRecord child = ids.get(0);
             assertEquals(rec.ids().get(0).id(), child.get("id").toString());
             assertEquals(rec.ids().get(0).active(), child.get("active"));
-            child = (GenericRecord) ids.get(1).get("element");
+            child = ids.get(1);
             assertEquals(rec.ids().get(1).id(), child.get("id").toString());
             assertEquals(rec.ids().get(1).active(), child.get("active"));
         }
@@ -567,14 +564,14 @@ class CarpetWriterCollectionThreeLevelTest {
         try (var avroReader = writerTest.getAvroGenericRecordReader()) {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
-            List<GenericRecord> mainArray = (List<GenericRecord>) avroRecord.get("ids");
+            List<List<GenericRecord>> mainArray = (List<List<GenericRecord>>) avroRecord.get("ids");
             assertEquals(1, mainArray.size());
-            List<GenericRecord> nestedArray = (List<GenericRecord>) mainArray.get(0).get("element");
-            GenericRecord child = (GenericRecord) nestedArray.get(0).get("element");
+            List<GenericRecord> nestedArray = mainArray.get(0);
+            GenericRecord child = nestedArray.get(0);
             List<ChildRecord> childs = rec.ids().get(0);
             assertEquals(childs.get(0).id(), child.get("id").toString());
             assertEquals(childs.get(0).active(), child.get("active"));
-            child = (GenericRecord) nestedArray.get(1).get("element");
+            child = nestedArray.get(1);
             assertEquals(childs.get(1).id(), child.get("id").toString());
             assertEquals(childs.get(1).active(), child.get("active"));
         }
@@ -601,11 +598,11 @@ class CarpetWriterCollectionThreeLevelTest {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.id(), avroRecord.get("id").toString());
             List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("values");
-            GenericRecord child = (GenericRecord) ids.get(0).get("element");
+            GenericRecord child = ids.get(0);
             assertEquals(rec.values().get(0).name(), child.get("name").toString());
-            List<GenericRecord> alias = (List<GenericRecord>) child.get("alias");
-            assertEquals(rec.values().get(0).alias().get(0), alias.get(0).get("element").toString());
-            assertEquals(rec.values().get(0).alias().get(1), alias.get(1).get("element").toString());
+            List<Utf8> alias = (List<Utf8>) child.get("alias");
+            assertEquals(rec.values().get(0).alias().get(0), alias.get(0).toString());
+            assertEquals(rec.values().get(0).alias().get(1), alias.get(1).toString());
         }
         try (var carpetReader = writerTest.getCarpetReader()) {
             assertEquals(rec, carpetReader.read());
@@ -626,14 +623,14 @@ class CarpetWriterCollectionThreeLevelTest {
         try (var avroReader = writerTest.getAvroGenericRecordReader()) {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
-            List<GenericRecord> ids = (List<GenericRecord>) avroRecord.get("ids");
-            Map<Utf8, Integer> map1 = (Map<Utf8, Integer>) ids.get(0).get("element");
+            List<Map<Utf8, Integer>> ids = (List<Map<Utf8, Integer>>) avroRecord.get("ids");
+            Map<Utf8, Integer> map1 = ids.get(0);
             assertEquals(3, map1.size());
             assertEquals(1, map1.get(new Utf8("1")));
             assertEquals(2, map1.get(new Utf8("2")));
             assertEquals(3, map1.get(new Utf8("3")));
 
-            Map<Utf8, Integer> map2 = (Map<Utf8, Integer>) ids.get(1).get("element");
+            Map<Utf8, Integer> map2 = ids.get(1);
             assertEquals(3, map2.size());
             assertEquals(10, map2.get(new Utf8("1")));
             assertEquals(20, map2.get(new Utf8("2")));
@@ -717,8 +714,8 @@ class CarpetWriterCollectionThreeLevelTest {
         try (var avroReader = writerTest.getAvroGenericRecordReader()) {
             GenericRecord avroRecord = avroReader.read();
             assertEquals(rec.name(), avroRecord.get("name").toString());
-            var asLst = ((Collection<GenericRecord>) avroRecord.get("ids"))
-                    .stream().map(r -> r.get("element").toString())
+            var asLst = ((Collection<Utf8>) avroRecord.get("ids"))
+                    .stream().map(Utf8::toString)
                     .toList();
             assertEquals(ids, asLst);
         }

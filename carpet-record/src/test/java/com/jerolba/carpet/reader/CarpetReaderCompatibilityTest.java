@@ -322,7 +322,6 @@ class CarpetReaderCompatibilityTest {
 
                 @Test
                 void avroCollectionHasElementChild() throws IOException {
-                    // Because schema is not added as metadata can not parse it correctly
                     InputFile inputFile = new FileSystemInputFile(file);
                     try (var carpetReader = AvroParquetReader
                             .<GenericRecord>builder(inputFile, new PlainParquetConfiguration())
@@ -330,9 +329,9 @@ class CarpetReaderCompatibilityTest {
                         GenericRecord record = carpetReader.read();
                         assertEquals("Apple", record.get("name").toString());
                         var array = (Array<GenericRecord>) record.get("children");
-                        // NOTE: element item is not expected
-                        var element = (GenericRecord) array.get(0).get("element");
-                        assertEquals("iPad", element.get("id").toString());
+                        var child = array.get(0);
+                        assertEquals("iPad", child.get("id").toString());
+                        assertEquals(10, child.get("quantity"));
                     }
                 }
 
