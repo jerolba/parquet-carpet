@@ -3,6 +3,14 @@ plugins {
 }
 
 allprojects {
+    repositories {
+        maven {
+            url = uri("https://repository.apache.org/content/groups/staging/")
+            content {
+                includeGroup "org.apache.parquet"
+            }
+        }
+    }
     apply plugin: 'license'
     license {
         header = rootProject.file("config/HEADER")
