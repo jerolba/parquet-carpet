@@ -15,6 +15,8 @@
  */
 package com.jerolba.carpet.io.s3;
 
+import static java.util.Comparator.comparingLong;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -69,6 +71,10 @@ final class ParquetFileLayout {
 
     /** The row group and column positions covered by a set of ranges. */
     record Projection(int rowGroup, BitSet columns) {
+    }
+
+    /** A contiguous byte span used internally while coalescing ranges. */
+    private record Span(long start, long end) {
     }
 
     /**
@@ -191,7 +197,9 @@ final class ParquetFileLayout {
 
     /**
      * Resolves which row group and columns a set of requested ranges covers.
-     * Every range must be an exact concatenation of whole column chunks of the
+     * Overlapping or adjacent ranges, such as the split ranges parquet-java 1.19
+     * requests for a large consecutive part, are coalesced first. The resulting
+     * ranges must each be an exact concatenation of whole column chunks of the
      * same row group, as parquet-java requests when no page filtering is
      * applied.
      *
@@ -203,12 +211,37 @@ final class ParquetFileLayout {
         if (ranges.isEmpty()) {
             return null;
         }
+        List<ByteRange> sorted = new ArrayList<>(ranges.size());
+        for (ByteRange range : ranges) {
+            if (range.length() > 0) {
+                sorted.add(range);
+            }
+        }
+        if (sorted.isEmpty()) {
+            return null;
+        }
+        sorted.sort(comparingLong(ByteRange::offset));
+
+        List<Span> spans = new ArrayList<>();
+        long currentStart = sorted.get(0).offset();
+        long currentEnd = sorted.get(0).end();
+        for (int i = 1; i < sorted.size(); i++) {
+            ByteRange range = sorted.get(i);
+            if (range.offset() <= currentEnd) {
+                currentEnd = Math.max(currentEnd, range.end());
+            } else {
+                spans.add(new Span(currentStart, currentEnd));
+                currentStart = range.offset();
+                currentEnd = range.end();
+            }
+        }
+        spans.add(new Span(currentStart, currentEnd));
+
         int rowGroup = -1;
         BitSet columns = new BitSet();
-        for (ByteRange range : ranges) {
-            long position = range.offset();
-            long end = range.end();
-            while (position < end) {
+        for (Span span : spans) {
+            long position = span.start();
+            while (position < span.end()) {
                 Chunk chunk = chunksByOffset.get(position);
                 if (chunk == null) {
                     return null;
@@ -221,7 +254,7 @@ final class ParquetFileLayout {
                 columns.set(chunk.column());
                 position = chunk.end();
             }
-            if (position != end) {
+            if (position != span.end()) {
                 return null;
             }
         }
@@ -230,27 +263,33 @@ final class ParquetFileLayout {
 
     /**
      * Predicts the spans the range reader will physically read for the given
-     * columns of a row group. Chunks whose gap is at most {@code mergeGap} bytes
-     * are merged into a single span, in file order, exactly as
-     * {@link RangeReader} merges the ranges parquet-java requests; the bytes of
-     * the gaps are downloaded too and count against {@code maxBytes}. When the
-     * total exceeds {@code maxBytes}, the prediction is cut at chunk granularity,
-     * so the last predicted span may be a prefix of the span the reader will
-     * finally request. Nothing is predicted when a column chunk is too large to
-     * be read with vectored IO.
+     * columns of a row group.
+     * <p>
+     * The prediction simulates parquet-java 1.19 and {@link RangeReader}:
+     * exactly adjacent selected chunks form a part, each part is split into
+     * fixed ranges of {@link RangeReader#MAX_MERGED_SPAN} bytes from the part
+     * start, and those ranges are merged when their gap is at most
+     * {@code mergeGap} bytes and the merged span fits in
+     * {@link RangeReader#MAX_MERGED_SPAN}. The bytes of merged gaps are
+     * downloaded too and count against {@code maxBytes}.
+     * </p>
+     * <p>
+     * When the total exceeds {@code maxBytes}, whole spans are kept while they
+     * fit; the first span that does not fit is cut at the end of a selected
+     * chunk within the span, so the last predicted span may be a prefix of the
+     * span the reader will finally request.
+     * </p>
      *
      * @param rowGroup index of the row group to predict
      * @param columns  column positions to include
      * @param maxBytes maximum number of bytes to predict
-     * @param mergeGap maximum gap between chunks read as a single span
+     * @param mergeGap maximum gap between ranges read as a single span
      * @return the predicted spans, possibly empty
      */
     List<ByteRange> predict(int rowGroup, BitSet columns, long maxBytes, long mergeGap) {
         List<Chunk> chunks = rowGroups.get(rowGroup);
-        List<ByteRange> predicted = new ArrayList<>();
-        long budget = maxBytes;
-        long currentStart = -1;
-        long currentEnd = -1;
+        List<Chunk> selected = new ArrayList<>();
+        List<Long> selectedEnds = new ArrayList<>();
         for (int column = columns.nextSetBit(0); column >= 0; column = columns.nextSetBit(column + 1)) {
             if (column >= chunks.size()) {
                 return List.of();
@@ -259,33 +298,87 @@ final class ParquetFileLayout {
             if (chunk.length() <= 0) {
                 continue;
             }
-            if (chunk.length() >= Integer.MAX_VALUE) {
-                return List.of();
-            }
-            boolean mergeable = currentStart >= 0 && chunk.offset() >= currentEnd
-                    && chunk.offset() - currentEnd <= mergeGap
-                    && (chunk.end() - currentStart) <= Integer.MAX_VALUE;
-            long cost = mergeable ? chunk.end() - currentEnd : chunk.length();
-            if (cost > budget) {
-                break;
-            }
-            if (mergeable) {
-                currentEnd = chunk.end();
-            } else {
-                addRange(predicted, currentStart, currentEnd);
-                currentStart = chunk.offset();
-                currentEnd = chunk.end();
-            }
-            budget -= cost;
+            selected.add(chunk);
+            selectedEnds.add(chunk.end());
         }
-        addRange(predicted, currentStart, currentEnd);
+        if (selected.isEmpty()) {
+            return List.of();
+        }
+
+        List<ByteRange> requested = new ArrayList<>();
+        long partStart = -1;
+        long partEnd = -1;
+        for (Chunk chunk : selected) {
+            if (partStart >= 0 && chunk.offset() == partEnd) {
+                partEnd = chunk.end();
+            } else {
+                addSplitPart(requested, partStart, partEnd);
+                partStart = chunk.offset();
+                partEnd = chunk.end();
+            }
+        }
+        addSplitPart(requested, partStart, partEnd);
+
+        List<ByteRange> merged = mergeRanges(requested, mergeGap);
+        selectedEnds.sort(Long::compare);
+
+        List<ByteRange> predicted = new ArrayList<>();
+        long budget = maxBytes;
+        for (ByteRange span : merged) {
+            int spanLength = span.length();
+            if (spanLength <= budget) {
+                predicted.add(span);
+                budget -= spanLength;
+                continue;
+            }
+            long cut = -1;
+            long spanStart = span.offset();
+            long spanEnd = span.end();
+            for (long chunkEnd : selectedEnds) {
+                if (chunkEnd > spanStart && chunkEnd <= spanEnd && chunkEnd - spanStart <= budget) {
+                    cut = Math.max(cut, chunkEnd);
+                }
+            }
+            if (cut > spanStart) {
+                predicted.add(new ByteRange(spanStart, Math.toIntExact(cut - spanStart)));
+            }
+            break;
+        }
         return predicted;
     }
 
-    private static void addRange(List<ByteRange> ranges, long start, long end) {
-        if (start >= 0 && end > start) {
-            ranges.add(new ByteRange(start, (int) (end - start)));
+    private static void addSplitPart(List<ByteRange> ranges, long start, long end) {
+        if (start < 0) {
+            return;
         }
+        long position = start;
+        while (position < end) {
+            int length = (int) Math.min(RangeReader.MAX_MERGED_SPAN, end - position);
+            ranges.add(new ByteRange(position, length));
+            position += length;
+        }
+    }
+
+    private static List<ByteRange> mergeRanges(List<ByteRange> ranges, long mergeGap) {
+        List<ByteRange> sorted = new ArrayList<>(ranges);
+        sorted.sort(comparingLong(ByteRange::offset));
+        List<ByteRange> merged = new ArrayList<>();
+        long currentStart = sorted.get(0).offset();
+        long currentEnd = sorted.get(0).end();
+        for (int i = 1; i < sorted.size(); i++) {
+            ByteRange curr = sorted.get(i);
+            long gap = curr.offset() - currentEnd;
+            long mergedEnd = Math.max(currentEnd, curr.end());
+            if (gap <= mergeGap && mergedEnd - currentStart <= RangeReader.MAX_MERGED_SPAN) {
+                currentEnd = mergedEnd;
+            } else {
+                merged.add(new ByteRange(currentStart, Math.toIntExact(currentEnd - currentStart)));
+                currentStart = curr.offset();
+                currentEnd = curr.end();
+            }
+        }
+        merged.add(new ByteRange(currentStart, Math.toIntExact(currentEnd - currentStart)));
+        return merged;
     }
 
     private static int readLittleEndianInt(byte[] bytes) {

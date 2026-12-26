@@ -186,6 +186,9 @@ S3InputFile inputFile = S3InputFile.builder("s3://bucket/path/to/data.parquet")
 !!! note
     `concurrency` and `executor` are mutually exclusive — use one or the other.
 
+!!! warning "Do not share the executor with parquet-java vectored reads"
+    If you use `carpet-s3` directly with parquet-java and configure `ParquetReadOptions.withVectoredReadExecutor(...)`, do not pass the same executor instance to `S3InputFile.Builder.executor(...)`. parquet-java occupies an executor worker while a vectored read is in progress, and that read completes only when Carpet's async S3 read runs on the same executor. With a bounded pool, every worker can end up waiting for a Carpet task queued behind it, stalling the read until parquet-java's 300-second timeout. Use separate executors for S3 reads and parquet-java vectored reads, or rely on Carpet's default per-stream executor.
+
 Speculative downloading (prefetching) is enabled by default. If it is unnecessary for your use case (e.g., heavy row group pruning renders prefetching ineffective or increases memory usage), you can disable it via the builder or the `carpet.s3.prefetch.enabled` system property:
 
 ```java

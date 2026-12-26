@@ -20,6 +20,7 @@ import static com.jerolba.carpet.io.s3.S3ContainerHelper.clearLocalStackProperti
 import static com.jerolba.carpet.io.s3.S3ContainerHelper.createS3ClientWithBucket;
 import static com.jerolba.carpet.io.s3.S3ContainerHelper.startSharedLocalStack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,6 +50,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.Timeout;
 import org.testcontainers.localstack.LocalStackContainer;
 
 import com.jerolba.carpet.CarpetReader;
@@ -350,6 +352,29 @@ class S3InputFileTest {
         }
 
         @Test
+        @Timeout(30)
+        void customExecutorRunsS3ReadsWhileParquetVectoredIoWaits() throws IOException {
+            var expected = IntStream.range(0, 500)
+                    .mapToObj(i -> new SimpleRecord(i, "custom-" + i, i * 0.5))
+                    .toList();
+            byte[] parquetBytes = writeParquetBytes(SimpleRecord.class, expected);
+            String url = "s3://test-bucket/read-custom-executor.parquet";
+            uploadToS3(url, parquetBytes);
+
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                var inputFile = S3InputFile.builder(url).executor(executor).build();
+                // parquet-java's VectoredReadExecutor also uses a worker for each read.
+                // Sharing this single-thread executor with it would deadlock; Carpet's
+                // default setup keeps both executors separate.
+                assertEquals(expected, new CarpetReader<>(inputFile, SimpleRecord.class).toList());
+                assertFalse(executor.isShutdown(), "user-provided executor is owned by the caller");
+            } finally {
+                executor.shutdownNow();
+            }
+        }
+
+        @Test
         void closingOneStreamDoesNotBreakAnotherOpenStream() throws Exception {
             var records = List.of(new SimpleRecord(1, "one", 1.0));
             byte[] parquetBytes = writeParquetBytes(SimpleRecord.class, records);
@@ -527,8 +552,11 @@ class S3InputFileTest {
             assertEquals(firstRecord.payload, actual.get(0).payload);
             assertEquals(lastRecord.id, actual.get(RECORD_COUNT - 1).id);
             assertEquals(lastRecord.payload, actual.get(RECORD_COUNT - 1).payload);
-            assertEquals(22, allocator.allocationCount(),
-                    "Expected 22 ByteBuffer allocations for large file read with heap allocator");
+            // parquet-java 1.19 splits the large payload chunk into bounded ranges and
+            // the projected id chunk is separated by the unprojected value chunk, so
+            // RangeReader reads three spans per row group.
+            assertEquals(63, allocator.allocationCount(),
+                    "Expected 63 ByteBuffer allocations for large file read with heap allocator");
         }
 
         @Test

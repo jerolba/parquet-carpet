@@ -53,9 +53,18 @@ abstract class RangeReader implements AutoCloseable {
     static final int RANGE_GAP = 1024 * 1024; // 1 MB
 
     /**
+     * Maximum size of a span produced by merging close ranges. It matches
+     * parquet-java's default maximum allocation size and
+     * {@link ParallelReader#CHUNK_SIZE}. A single requested range larger than
+     * this is kept as its own span.
+     */
+    static final int MAX_MERGED_SPAN = ParallelReader.CHUNK_SIZE; // 8 MB
+
+    /**
      * Read the specified ranges from the Parquet file, using vectored I/O to
      * minimize the number of S3 requests. Ranges that are close together (within
-     * {@code RANGE_GAP} bytes) will be merged into a single read.
+     * {@code RANGE_GAP} bytes) will be merged into a single read, up to
+     * {@link #MAX_MERGED_SPAN} bytes.
      *
      * The resulting ByteBuffers for each range will be provided via the range's
      * data read future, which will complete when the data is available. The caller
@@ -72,17 +81,18 @@ abstract class RangeReader implements AutoCloseable {
         }
         List<GroupRanges> rangesGroups = mergeCloseRanges(ranges);
         for (GroupRanges group : rangesGroups) {
+            int totalLength = group.totalLength();
             if (group.size() > 1) {
                 logger.debug("readVectored() - Merging {} ranges into single read: offset={}, length={}",
-                        group.size(), group.startOffset(), group.totalLength());
+                        group.size(), group.startOffset(), totalLength);
             }
 
-            CompletableFuture<ByteBuffer> spanFuture = readSpan(allocator, group.startOffset(), group.totalLength(),
+            CompletableFuture<ByteBuffer> spanFuture = readSpan(allocator, group.startOffset(), totalLength,
                     NEVER_CANCELLED);
 
             for (ParquetFileRange range : group) {
                 int sliceOffset = group.sliceOffset(range);
-                if (sliceOffset == 0 && range.getLength() == group.totalLength()) {
+                if (sliceOffset == 0 && range.getLength() == totalLength) {
                     range.setDataReadFuture(spanFuture);
                 } else {
                     range.setDataReadFuture(spanFuture.thenApply(buf -> buf.slice(sliceOffset, range.getLength())));
@@ -96,24 +106,25 @@ abstract class RangeReader implements AutoCloseable {
         sorted.sort(comparingLong(ParquetFileRange::getOffset));
 
         List<GroupRanges> groups = new ArrayList<>();
-        List<ParquetFileRange> currentGroup = new ArrayList<>();
-        currentGroup.add(sorted.get(0));
-        long currentGroupEnd = sorted.get(0).getOffset() + sorted.get(0).getLength();
+        int groupStartIndex = 0;
+        long groupStart = sorted.get(0).getOffset();
+        long groupEnd = groupStart + sorted.get(0).getLength();
 
         for (int i = 1; i < sorted.size(); i++) {
             ParquetFileRange curr = sorted.get(i);
-            long gap = curr.getOffset() - currentGroupEnd;
-            if (gap <= RANGE_GAP) {
-                currentGroup.add(curr);
-                currentGroupEnd = Math.max(currentGroupEnd, curr.getOffset() + curr.getLength());
+            long currEnd = curr.getOffset() + curr.getLength();
+            long gap = curr.getOffset() - groupEnd;
+            long mergedEnd = Math.max(groupEnd, currEnd);
+            if (gap <= RANGE_GAP && mergedEnd - groupStart <= MAX_MERGED_SPAN) {
+                groupEnd = mergedEnd;
             } else {
-                groups.add(new GroupRanges(currentGroup));
-                currentGroup = new ArrayList<>();
-                currentGroup.add(curr);
-                currentGroupEnd = curr.getOffset() + curr.getLength();
+                groups.add(new GroupRanges(sorted.subList(groupStartIndex, i), groupStart, groupEnd));
+                groupStartIndex = i;
+                groupStart = curr.getOffset();
+                groupEnd = currEnd;
             }
         }
-        groups.add(new GroupRanges(currentGroup));
+        groups.add(new GroupRanges(sorted.subList(groupStartIndex, sorted.size()), groupStart, groupEnd));
         return groups;
     }
 
@@ -143,9 +154,13 @@ abstract class RangeReader implements AutoCloseable {
     private static class GroupRanges implements Iterable<ParquetFileRange> {
 
         private final List<ParquetFileRange> ranges;
+        private final long startOffset;
+        private final long endOffset;
 
-        GroupRanges(List<ParquetFileRange> ranges) {
+        GroupRanges(List<ParquetFileRange> ranges, long startOffset, long endOffset) {
             this.ranges = ranges;
+            this.startOffset = startOffset;
+            this.endOffset = endOffset;
         }
 
         int size() {
@@ -153,16 +168,15 @@ abstract class RangeReader implements AutoCloseable {
         }
 
         long startOffset() {
-            return ranges.get(0).getOffset();
+            return startOffset;
         }
 
         int totalLength() {
-            ParquetFileRange last = ranges.get(ranges.size() - 1);
-            return (int) (last.getOffset() + last.getLength() - startOffset());
+            return Math.toIntExact(endOffset - startOffset);
         }
 
         int sliceOffset(ParquetFileRange range) {
-            return (int) (range.getOffset() - startOffset());
+            return Math.toIntExact(range.getOffset() - startOffset);
         }
 
         @Override

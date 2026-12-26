@@ -35,6 +35,7 @@ import org.apache.parquet.bytes.ByteBufferAllocator;
 import org.apache.parquet.hadoop.ParquetFileReader;
 import org.apache.parquet.hadoop.metadata.BlockMetaData;
 import org.apache.parquet.hadoop.metadata.ColumnChunkMetaData;
+import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 import org.apache.parquet.io.InputFile;
 import org.apache.parquet.io.ParquetFileRange;
 import org.apache.parquet.io.SeekableInputStream;
@@ -52,12 +53,58 @@ class PrefetchTestSupport {
     record NarrowRow(long id, String name) {
     }
 
+    /** Projects the non-adjacent columns 0 (id) and 2 (value) of {@link Row}. */
+    record IdValue(long id, double value) {
+    }
+
+    /** A row with a large, poorly compressible payload. */
+    record PayloadRow(long id, String payload) {
+    }
+
     static List<Row> rows(int count) {
         List<Row> rows = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             rows.add(new Row(i, "name-" + (i % 97), i * 1.5, i % 13));
         }
         return rows;
+    }
+
+    static String payload(int seed, int length) {
+        StringBuilder sb = new StringBuilder(length + 8);
+        int x = seed * 1103515245 + 12345;
+        while (sb.length() < length) {
+            x = x * 1664525 + 1013904223;
+            String hex = Integer.toHexString(x);
+            for (int i = hex.length(); i < 8; i++) {
+                sb.append('0');
+            }
+            sb.append(hex);
+        }
+        return sb.substring(0, length);
+    }
+
+    static List<PayloadRow> payloadRows(int count, int payloadLength) {
+        List<PayloadRow> rows = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            rows.add(new PayloadRow(i, payload(i, payloadLength)));
+        }
+        return rows;
+    }
+
+    /**
+     * Writes an uncompressed Parquet file whose payload column chunks exceed the
+     * maximum vectored read span, so parquet-java 1.19 splits them into several
+     * ranges.
+     */
+    static byte[] payloadParquet(int rowCount, int payloadLength, long rowGroupSize) throws IOException {
+        var baos = new ByteArrayOutputStream();
+        try (var writer = new CarpetWriter.Builder<>(baos, PayloadRow.class)
+                .withRowGroupSize(rowGroupSize)
+                .withCompressionCodec(CompressionCodecName.UNCOMPRESSED)
+                .build()) {
+            writer.write(payloadRows(rowCount, payloadLength));
+        }
+        return baos.toByteArray();
     }
 
     /**
@@ -106,8 +153,9 @@ class PrefetchTestSupport {
     }
 
     /**
-     * The ranges parquet-java requests for the given columns of a row group:
-     * consecutive chunks are merged into one range.
+     * The ranges parquet-java 1.19 requests for the given columns of a row group:
+     * consecutive chunks are merged into one part and each part is split into
+     * ranges of at most {@link RangeReader#MAX_MERGED_SPAN} bytes from its start.
      */
     static List<ParquetFileRange> rangesFor(List<ChunkGeometry> rowGroup, int... columns) {
         List<ParquetFileRange> ranges = new ArrayList<>();
@@ -118,17 +166,25 @@ class PrefetchTestSupport {
             if (start >= 0 && chunk.start() == end) {
                 end = chunk.end();
             } else {
-                if (start >= 0) {
-                    ranges.add(new ParquetFileRange(start, (int) (end - start)));
-                }
+                addSplitRanges(ranges, start, end);
                 start = chunk.start();
                 end = chunk.end();
             }
         }
-        if (start >= 0) {
-            ranges.add(new ParquetFileRange(start, (int) (end - start)));
-        }
+        addSplitRanges(ranges, start, end);
         return ranges;
+    }
+
+    private static void addSplitRanges(List<ParquetFileRange> ranges, long start, long end) {
+        if (start < 0) {
+            return;
+        }
+        long position = start;
+        while (position < end) {
+            int length = (int) Math.min(RangeReader.MAX_MERGED_SPAN, end - position);
+            ranges.add(new ParquetFileRange(position, length));
+            position += length;
+        }
     }
 
     static long totalLength(List<ParquetFileRange> ranges) {
@@ -152,6 +208,16 @@ class PrefetchTestSupport {
      */
     static InputFile inputFileOf(SeekableReader reader, long length, Executor executor, PrefetchConfig config,
             List<PrefetchingRangeReader> prefetchers) {
+        return inputFileOf(reader, length, executor, config, prefetchers, null);
+    }
+
+    /**
+     * Same as {@link #inputFileOf(SeekableReader, long, Executor, PrefetchConfig, List)}
+     * but lets a test observe the staging allocator used by the prefetching reader
+     * when parquet-java passes a per-read allocator.
+     */
+    static InputFile inputFileOf(SeekableReader reader, long length, Executor executor, PrefetchConfig config,
+            List<PrefetchingRangeReader> prefetchers, ByteBufferAllocator stagingAllocator) {
         int footerCacheSize = (int) Math.min(8 * 1024 * 1024, length - 1);
         return new InputFile() {
             @Override
@@ -163,7 +229,13 @@ class PrefetchTestSupport {
             public SeekableInputStream newStream() throws IOException {
                 CachedFooterProxyReader cached = new CachedFooterProxyReader(reader, footerCacheSize);
                 Supplier<Executor> executorFactory = executor == null ? null : () -> executor;
-                RangeReader rangeReader = RangeReaderFactory.create(cached, executorFactory, config);
+                RangeReader rangeReader;
+                if (stagingAllocator != null && executor != null && config.enabled() && !cached.isCached(0)) {
+                    rangeReader = new PrefetchingRangeReader(new VectorReader(cached, executor),
+                            new ParallelReader(cached, executor), cached, config.maxBytes(), stagingAllocator);
+                } else {
+                    rangeReader = RangeReaderFactory.create(cached, executorFactory, config);
+                }
                 if (rangeReader instanceof PrefetchingRangeReader prefetching) {
                     prefetchers.add(prefetching);
                 }
@@ -226,6 +298,7 @@ class PrefetchTestSupport {
     static final class TrackingAllocator implements ByteBufferAllocator {
 
         private final List<ByteBuffer> allocated = Collections.synchronizedList(new ArrayList<>());
+        private final List<Integer> allocationSizes = Collections.synchronizedList(new ArrayList<>());
         private final List<ByteBuffer> released = Collections.synchronizedList(new ArrayList<>());
         private final List<String> violations = Collections.synchronizedList(new ArrayList<>());
 
@@ -233,6 +306,7 @@ class PrefetchTestSupport {
         public ByteBuffer allocate(int size) {
             ByteBuffer buffer = ByteBuffer.allocate(size);
             allocated.add(buffer);
+            allocationSizes.add(size);
             return buffer;
         }
 
@@ -260,6 +334,12 @@ class PrefetchTestSupport {
 
         int releasedCount() {
             return released.size();
+        }
+
+        List<Integer> allocatedSizes() {
+            synchronized (allocationSizes) {
+                return List.copyOf(allocationSizes);
+            }
         }
 
         long releasedBytes() {

@@ -18,6 +18,7 @@ package com.jerolba.carpet.io.s3;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.allColumns;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.inputFileOf;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.multiRowGroupParquet;
+import static com.jerolba.carpet.io.s3.PrefetchTestSupport.payloadParquet;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.rangesFor;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.rowGroupsOf;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.rows;
@@ -55,6 +56,7 @@ import org.junit.jupiter.api.Test;
 import com.jerolba.carpet.CarpetReader;
 import com.jerolba.carpet.io.s3.PrefetchCounters.Stats;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.ChunkGeometry;
+import com.jerolba.carpet.io.s3.PrefetchTestSupport.IdValue;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.ManualExecutor;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.NarrowRow;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.RecordingReader;
@@ -91,6 +93,8 @@ class PrefetchingRangeReaderTest {
      */
     private static class Harness implements AutoCloseable {
 
+        final byte[] data;
+        final List<List<ChunkGeometry>> rowGroupsGeometry;
         final RecordingReader underlying;
         final CachedFooterProxyReader footer;
         final RecordingReader recording;
@@ -99,10 +103,17 @@ class PrefetchingRangeReaderTest {
         final PrefetchingRangeReader reader;
 
         Harness(long maxBytes) throws IOException {
-            this(parquet, maxBytes, 8 * 1024 * 1024);
+            this(parquet, geometry, maxBytes, 8 * 1024 * 1024);
         }
 
         Harness(byte[] data, long maxBytes, int footerCacheSize) throws IOException {
+            this(data, geometry, maxBytes, footerCacheSize);
+        }
+
+        Harness(byte[] data, List<List<ChunkGeometry>> rowGroupsGeometry, long maxBytes, int footerCacheSize)
+                throws IOException {
+            this.data = data;
+            this.rowGroupsGeometry = rowGroupsGeometry;
             this.underlying = new RecordingReader(readerOf(data));
             this.footer = new CachedFooterProxyReader(underlying, footerCacheSize);
             underlying.clearReads();
@@ -117,7 +128,7 @@ class PrefetchingRangeReaderTest {
         }
 
         List<ParquetFileRange> request(ByteBufferAllocator alloc, int rowGroup, int... columns) throws IOException {
-            List<ChunkGeometry> group = geometry.get(rowGroup);
+            List<ChunkGeometry> group = rowGroupsGeometry.get(rowGroup);
             List<ParquetFileRange> ranges = rangesFor(group, columns.length == 0 ? allColumns(group) : columns);
             reader.readVectored(ranges, alloc);
             return ranges;
@@ -125,7 +136,7 @@ class PrefetchingRangeReaderTest {
 
         /** The single range covering a whole row group. */
         ParquetFileRange wholeRowGroup(int rowGroup) {
-            List<ChunkGeometry> group = geometry.get(rowGroup);
+            List<ChunkGeometry> group = rowGroupsGeometry.get(rowGroup);
             List<ParquetFileRange> ranges = rangesFor(group, allColumns(group));
             assertEquals(1, ranges.size(), "row group chunks are expected to be consecutive");
             return ranges.get(0);
@@ -136,7 +147,7 @@ class PrefetchingRangeReaderTest {
         }
 
         void assertData(List<ParquetFileRange> ranges) throws Exception {
-            assertFileData(ranges);
+            assertFileData(data, ranges);
         }
 
         @Override
@@ -148,11 +159,15 @@ class PrefetchingRangeReaderTest {
 
     /** Asserts every range completed with the bytes of the test file at its position. */
     private static void assertFileData(List<ParquetFileRange> ranges) throws Exception {
+        assertFileData(parquet, ranges);
+    }
+
+    private static void assertFileData(byte[] data, List<ParquetFileRange> ranges) throws Exception {
         for (ParquetFileRange range : ranges) {
             ByteBuffer buffer = range.getDataReadFuture().get(5, TimeUnit.SECONDS);
             byte[] actual = new byte[buffer.remaining()];
             buffer.duplicate().get(actual);
-            byte[] expected = Arrays.copyOfRange(parquet, (int) range.getOffset(),
+            byte[] expected = Arrays.copyOfRange(data, (int) range.getOffset(),
                     (int) (range.getOffset() + range.getLength()));
             assertArrayEquals(expected, actual, "data of " + range);
         }
@@ -270,6 +285,38 @@ class PrefetchingRangeReaderTest {
 
             assertEquals(1, harness.stats().rangesServed());
             harness.assertData(ranges);
+        }
+
+        @Test
+        void splitLargeRowGroupIsServedFromSpeculationWithoutNewReads() throws Exception {
+            byte[] large = payloadParquet(40_000, 600, 10 * 1024 * 1024);
+            List<List<ChunkGeometry>> largeGeometry = rowGroupsOf(large);
+            assertTrue(largeGeometry.size() >= 2, "test file needs at least 2 row groups");
+            for (int rowGroup = 0; rowGroup < 2; rowGroup++) {
+                List<ChunkGeometry> group = largeGeometry.get(rowGroup);
+                long partLength = group.get(group.size() - 1).end() - group.get(0).start();
+                assertTrue(partLength > RangeReader.MAX_MERGED_SPAN,
+                        "row group " + rowGroup + " must require split ranges, length " + partLength);
+            }
+            try (Harness largeHarness = new Harness(large, largeGeometry, UNLIMITED, 8 * 1024 * 1024)) {
+                List<ParquetFileRange> rowGroup0 = largeHarness.request(0);
+                assertTrue(rowGroup0.size() >= 2, "parquet-java splits the large row group");
+                largeHarness.executor.runAll();
+                assertEquals(1, largeHarness.stats().speculationsIssued());
+                List<ParquetFileRange> rowGroup1 = largeHarness.request(1);
+                assertTrue(rowGroup1.size() >= 2, "parquet-java splits the large row group");
+                largeHarness.executor.runAll();
+
+                Stats stats = largeHarness.stats();
+                assertEquals(rowGroup1.size(), stats.rangesServed());
+                assertEquals(rowGroup0.size(), stats.rangesFetched());
+                assertEquals(0, stats.bytesDiscarded());
+                for (ParquetFileRange range : rowGroup1) {
+                    assertEquals(1, largeHarness.recording.countReadsAt(range.getOffset()),
+                            "prefetched split range " + range + " must not be fetched again");
+                }
+                largeHarness.assertData(rowGroup1);
+            }
         }
     }
 
@@ -737,6 +784,47 @@ class PrefetchingRangeReaderTest {
             assertEquals(rowGroups - 1, stats.speculationsIssued());
             assertEquals(rowGroups - 1, stats.rangesServed());
             assertEquals(1, stats.rangesFetched());
+        }
+
+        @Test
+        void perReadAllocatorGetsSliceSizedBuffersAndStagingIsReleased() throws IOException {
+            TrackingAllocator staging = new TrackingAllocator();
+            TrackingAllocator target = new TrackingAllocator();
+            RecordingReader rawReads = new RecordingReader(readerOf(parquet));
+            List<PrefetchingRangeReader> readers = new ArrayList<>();
+            InputFile localFile = inputFileOf(rawReads, parquet.length, pool,
+                    new PrefetchConfig(true, UNLIMITED), readers, staging);
+
+            List<IdValue> read = new CarpetReader.Builder<>(localFile, IdValue.class)
+                    .withAllocator(target)
+                    .build()
+                    .toList();
+
+            assertEquals(rows(ROW_COUNT).stream().map(r -> new IdValue(r.id(), r.value())).toList(), read);
+            Stats stats = aggregate(readers);
+            assertEquals(rowGroups - 1, stats.speculationsIssued());
+            assertEquals(2L * (rowGroups - 1), stats.rangesServed());
+            assertEquals(2, stats.rangesFetched());
+            assertEquals(0, stats.bytesDiscarded());
+
+            List<Integer> expectedTargetSizes = new ArrayList<>();
+            List<ChunkGeometry> firstGroup = geometry.get(0);
+            expectedTargetSizes.add((int) (firstGroup.get(2).end() - firstGroup.get(0).start()));
+            for (int rowGroup = 1; rowGroup < rowGroups; rowGroup++) {
+                List<ChunkGeometry> group = geometry.get(rowGroup);
+                expectedTargetSizes.add((int) group.get(0).length());
+                expectedTargetSizes.add((int) group.get(2).length());
+            }
+            assertEquals(expectedTargetSizes, target.allocatedSizes().subList(1, target.allocatedSizes().size()),
+                    "served ranges are copied into buffers of their exact slice length"
+                            + " (the first allocation is the footer buffer read by parquet-java)");
+            assertEquals(target.allocatedCount(), target.releasedCount(), "all target buffers released");
+            assertEquals(List.of(), target.violations());
+
+            assertEquals(rowGroups - 1, staging.allocatedCount());
+            assertEquals(staging.allocatedCount(), staging.releasedCount(),
+                    "all staged speculative buffers released");
+            assertEquals(List.of(), staging.violations());
         }
 
         @Test
