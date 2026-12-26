@@ -21,38 +21,29 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
-import org.apache.parquet.bytes.ByteBufferAllocator;
-
 /**
  * The speculative read of one row group: a set of ranges issued ahead of the
  * reader's request. Immutable once built; the only mutable state is the claim
  * and cancellation flag of each range.
  * <p>
- * A range's buffer has exactly one owner, decided by an atomic claim: either
- * the reader, when the range is handed over on a hit, or the discard path,
- * which cancels the read if it did not start yet and releases the buffer when
- * the read completes. A buffer can therefore never be released twice or handed
- * over after being released.
+ * An atomic claim decides the destination of each range: either the reader,
+ * when the range is handed over on a hit, or the discard path, which cancels
+ * the read if it did not start yet. A range handed over is therefore never
+ * cancelled. Buffers are allocated in the heap and need no explicit release.
  * </p>
  */
 final class Speculation {
 
     private final int rowGroup;
-    private final ByteBufferAllocator allocator;
     private final List<PrefetchedRange> ranges;
 
-    Speculation(int rowGroup, ByteBufferAllocator allocator, List<PrefetchedRange> ranges) {
+    Speculation(int rowGroup, List<PrefetchedRange> ranges) {
         this.rowGroup = rowGroup;
-        this.allocator = allocator;
         this.ranges = List.copyOf(ranges);
     }
 
     int rowGroup() {
         return rowGroup;
-    }
-
-    ByteBufferAllocator allocator() {
-        return allocator;
     }
 
     long totalBytes() {
@@ -74,14 +65,14 @@ final class Speculation {
 
     /**
      * Discards every range not yet claimed by the reader: pending reads are
-     * cancelled before they start and completed buffers are released.
+     * cancelled before they start.
      *
      * @return the number of bytes discarded
      */
     long discard() {
         long discarded = 0;
         for (PrefetchedRange range : ranges) {
-            if (range.discard(allocator)) {
+            if (range.discard()) {
                 discarded += range.length();
             }
         }
@@ -127,29 +118,23 @@ final class Speculation {
         }
 
         /**
-         * Takes ownership of the buffer. Only the first caller succeeds.
+         * Takes ownership of the range. Only the first caller succeeds.
          */
         boolean claim() {
             return claimed.compareAndSet(false, true);
         }
 
         /**
-         * Claims the range for disposal: the read is cancelled if it has not started
-         * and the buffer is released as soon as it exists.
+         * Claims the range for disposal: the read is cancelled if it has not started.
          *
          * @return true if this call took ownership, false if the range was already
          *         claimed
          */
-        boolean discard(ByteBufferAllocator allocator) {
+        boolean discard() {
             if (!claim()) {
                 return false;
             }
             cancelled.set(true);
-            future.whenComplete((buffer, failure) -> {
-                if (buffer != null) {
-                    allocator.release(buffer);
-                }
-            });
             return true;
         }
 

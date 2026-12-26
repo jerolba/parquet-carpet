@@ -18,6 +18,8 @@ package com.jerolba.carpet.io.s3;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.allColumns;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.inputFileOf;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.multiRowGroupParquet;
+import static com.jerolba.carpet.io.s3.PrefetchTestSupport.payloadParquet;
+import static com.jerolba.carpet.io.s3.PrefetchTestSupport.payloadRows;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.rangesFor;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.rowGroupsOf;
 import static com.jerolba.carpet.io.s3.PrefetchTestSupport.rows;
@@ -44,6 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import org.apache.parquet.bytes.ByteBufferAllocator;
+import org.apache.parquet.conf.PlainParquetConfiguration;
 import org.apache.parquet.io.InputFile;
 import org.apache.parquet.io.ParquetFileRange;
 import org.junit.jupiter.api.AfterEach;
@@ -51,12 +54,15 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.jerolba.carpet.CarpetReader;
 import com.jerolba.carpet.io.s3.PrefetchCounters.Stats;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.ChunkGeometry;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.ManualExecutor;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.NarrowRow;
+import com.jerolba.carpet.io.s3.PrefetchTestSupport.PayloadRow;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.RecordingReader;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.Row;
 import com.jerolba.carpet.io.s3.PrefetchTestSupport.TrackingAllocator;
@@ -91,6 +97,8 @@ class PrefetchingRangeReaderTest {
      */
     private static class Harness implements AutoCloseable {
 
+        final byte[] data;
+        final List<List<ChunkGeometry>> rowGroupsGeometry;
         final RecordingReader underlying;
         final CachedFooterProxyReader footer;
         final RecordingReader recording;
@@ -99,16 +107,22 @@ class PrefetchingRangeReaderTest {
         final PrefetchingRangeReader reader;
 
         Harness(long maxBytes) throws IOException {
-            this(parquet, maxBytes, 8 * 1024 * 1024);
+            this(parquet, geometry, maxBytes, 8 * 1024 * 1024);
         }
 
         Harness(byte[] data, long maxBytes, int footerCacheSize) throws IOException {
+            this(data, geometry, maxBytes, footerCacheSize);
+        }
+
+        Harness(byte[] data, List<List<ChunkGeometry>> rowGroupsGeometry, long maxBytes, int footerCacheSize)
+                throws IOException {
+            this.data = data;
+            this.rowGroupsGeometry = rowGroupsGeometry;
             this.underlying = new RecordingReader(readerOf(data));
             this.footer = new CachedFooterProxyReader(underlying, footerCacheSize);
             underlying.clearReads();
             this.recording = new RecordingReader(footer);
-            this.reader = new PrefetchingRangeReader(new VectorReader(recording, executor),
-                    new ParallelReader(recording, executor), footer, maxBytes);
+            this.reader = new PrefetchingRangeReader(new VectorReader(recording, executor), footer, maxBytes);
         }
 
         /** Requests the given columns of a row group as parquet-java would. */
@@ -117,7 +131,7 @@ class PrefetchingRangeReaderTest {
         }
 
         List<ParquetFileRange> request(ByteBufferAllocator alloc, int rowGroup, int... columns) throws IOException {
-            List<ChunkGeometry> group = geometry.get(rowGroup);
+            List<ChunkGeometry> group = rowGroupsGeometry.get(rowGroup);
             List<ParquetFileRange> ranges = rangesFor(group, columns.length == 0 ? allColumns(group) : columns);
             reader.readVectored(ranges, alloc);
             return ranges;
@@ -125,7 +139,7 @@ class PrefetchingRangeReaderTest {
 
         /** The single range covering a whole row group. */
         ParquetFileRange wholeRowGroup(int rowGroup) {
-            List<ChunkGeometry> group = geometry.get(rowGroup);
+            List<ChunkGeometry> group = rowGroupsGeometry.get(rowGroup);
             List<ParquetFileRange> ranges = rangesFor(group, allColumns(group));
             assertEquals(1, ranges.size(), "row group chunks are expected to be consecutive");
             return ranges.get(0);
@@ -136,7 +150,7 @@ class PrefetchingRangeReaderTest {
         }
 
         void assertData(List<ParquetFileRange> ranges) throws Exception {
-            assertFileData(ranges);
+            assertFileData(data, ranges);
         }
 
         @Override
@@ -148,11 +162,15 @@ class PrefetchingRangeReaderTest {
 
     /** Asserts every range completed with the bytes of the test file at its position. */
     private static void assertFileData(List<ParquetFileRange> ranges) throws Exception {
+        assertFileData(parquet, ranges);
+    }
+
+    private static void assertFileData(byte[] data, List<ParquetFileRange> ranges) throws Exception {
         for (ParquetFileRange range : ranges) {
             ByteBuffer buffer = range.getDataReadFuture().get(5, TimeUnit.SECONDS);
             byte[] actual = new byte[buffer.remaining()];
             buffer.duplicate().get(actual);
-            byte[] expected = Arrays.copyOfRange(parquet, (int) range.getOffset(),
+            byte[] expected = Arrays.copyOfRange(data, (int) range.getOffset(),
                     (int) (range.getOffset() + range.getLength()));
             assertArrayEquals(expected, actual, "data of " + range);
         }
@@ -200,6 +218,23 @@ class PrefetchingRangeReaderTest {
             assertTrue(rowGroup1.get(0).getDataReadFuture().isDone());
             harness.assertData(rowGroup1);
             assertEquals(1, harness.recording.countReadsAt(rowGroup1.get(0).getOffset()));
+        }
+
+        @Test
+        void speculationIsServedToACallWithAnotherAllocator() throws Exception {
+            harness.request(0);
+            harness.executor.runAll();
+            assertEquals(1, harness.allocator.allocatedCount(), "speculative buffers do not use the call allocator");
+
+            // parquet-java uses a different allocator in each call
+            TrackingAllocator other = new TrackingAllocator();
+            List<ParquetFileRange> rowGroup1 = harness.request(other, 1);
+            harness.executor.runAll();
+
+            assertEquals(1, harness.stats().rangesServed());
+            assertEquals(0, harness.stats().bytesDiscarded());
+            assertEquals(0, other.allocatedCount());
+            harness.assertData(rowGroup1);
         }
 
         @Test
@@ -271,6 +306,38 @@ class PrefetchingRangeReaderTest {
             assertEquals(1, harness.stats().rangesServed());
             harness.assertData(ranges);
         }
+
+        @Test
+        void splitLargeRowGroupIsServedFromSpeculationWithoutNewReads() throws Exception {
+            byte[] large = payloadParquet(40_000, 600, 10 * 1024 * 1024);
+            List<List<ChunkGeometry>> largeGeometry = rowGroupsOf(large);
+            assertTrue(largeGeometry.size() >= 2, "test file needs at least 2 row groups");
+            for (int rowGroup = 0; rowGroup < 2; rowGroup++) {
+                List<ChunkGeometry> group = largeGeometry.get(rowGroup);
+                long partLength = group.get(group.size() - 1).end() - group.get(0).start();
+                assertTrue(partLength > RangeReader.MAX_MERGED_SPAN,
+                        "row group " + rowGroup + " must require split ranges, length " + partLength);
+            }
+            try (Harness largeHarness = new Harness(large, largeGeometry, UNLIMITED, 8 * 1024 * 1024)) {
+                List<ParquetFileRange> rowGroup0 = largeHarness.request(0);
+                assertTrue(rowGroup0.size() >= 2, "parquet-java splits the large row group");
+                largeHarness.executor.runAll();
+                assertEquals(1, largeHarness.stats().speculationsIssued());
+                List<ParquetFileRange> rowGroup1 = largeHarness.request(1);
+                assertTrue(rowGroup1.size() >= 2, "parquet-java splits the large row group");
+                largeHarness.executor.runAll();
+
+                Stats stats = largeHarness.stats();
+                assertEquals(rowGroup1.size(), stats.rangesServed());
+                assertEquals(rowGroup0.size(), stats.rangesFetched());
+                assertEquals(0, stats.bytesDiscarded());
+                for (ParquetFileRange range : rowGroup1) {
+                    assertEquals(1, largeHarness.recording.countReadsAt(range.getOffset()),
+                            "prefetched split range " + range + " must not be fetched again");
+                }
+                largeHarness.assertData(rowGroup1);
+            }
+        }
     }
 
     @Nested
@@ -290,7 +357,6 @@ class PrefetchingRangeReaderTest {
             assertEquals(0, stats.rangesServed());
             assertEquals(2, stats.rangesFetched());
             assertEquals(speculated, stats.bytesDiscarded());
-            assertEquals(1, harness.allocator.releasedCount(), "discarded speculative buffer released");
             harness.assertData(rowGroup1);
         }
 
@@ -303,7 +369,6 @@ class PrefetchingRangeReaderTest {
             int spanLength = (int) (rowGroup1.get(2).end() - rowGroup1.get(0).start());
             assertTrue(harness.recording.hasReadCovering(rowGroup1.get(0).start(), spanLength),
                     "columns 0 to 2 downloaded as a single span, gap included");
-            assertEquals(2, harness.allocator.allocatedCount(), "one buffer per row group, as without prefetch");
 
             List<ParquetFileRange> columns = harness.request(1, 0, 2);
 
@@ -314,7 +379,7 @@ class PrefetchingRangeReaderTest {
         }
 
         @Test
-        void projectionGrowthStitchesTheSpeculatedPrefix() throws Exception {
+        void projectionGrowthIsFetchedFresh() throws Exception {
             harness.request(0, 0, 2);
             harness.executor.runAll();
 
@@ -322,11 +387,9 @@ class PrefetchingRangeReaderTest {
             harness.executor.runAll();
 
             Stats stats = harness.stats();
-            assertEquals(1, stats.rangesServed(), "span of columns 0 to 2 is reused as prefix");
-            assertEquals(0, stats.bytesDiscarded());
+            assertEquals(0, stats.rangesServed(), "the speculation holds only a prefix of the requested range");
+            assertTrue(stats.bytesDiscarded() > 0);
             harness.assertData(rowGroup1);
-            assertEquals(1, harness.allocator.releasedCount(), "prefix buffer released after the copy");
-            assertEquals(1, harness.recording.countReadsAt(geometry.get(1).get(3).start()), "only the tail fetched");
         }
 
         @Test
@@ -340,29 +403,11 @@ class PrefetchingRangeReaderTest {
             assertEquals(0, afterSkip.rangesServed());
             assertEquals(2, afterSkip.rangesFetched());
             assertEquals(harness.wholeRowGroup(1).getLength(), afterSkip.bytesDiscarded());
-            assertEquals(1, harness.allocator.releasedCount());
 
             harness.executor.runAll();
             harness.assertData(rowGroup2);
             assertEquals(2, harness.stats().speculationsIssued(), "row group 3 speculated after row group 2");
             assertEquals(1, harness.recording.countReadsAt(harness.wholeRowGroup(3).getOffset()));
-        }
-
-        @Test
-        void allocatorChangeDiscardsSpeculation() throws Exception {
-            harness.request(0);
-            harness.executor.runAll();
-
-            TrackingAllocator other = new TrackingAllocator();
-            List<ParquetFileRange> rowGroup1 = harness.request(other, 1);
-            harness.executor.runAll();
-
-            assertEquals(0, harness.stats().rangesServed());
-            assertEquals(harness.wholeRowGroup(1).getLength(), harness.stats().bytesDiscarded());
-            assertEquals(1, harness.allocator.releasedCount(), "released through the allocator that allocated it");
-            assertEquals(2, other.allocatedCount(), "fresh row group 1 plus speculative row group 2");
-            harness.assertData(rowGroup1);
-            assertEquals(List.of(), other.violations());
         }
 
         @Test
@@ -410,7 +455,6 @@ class PrefetchingRangeReaderTest {
 
             assertEquals(0, harness.recording.countReadsAt(harness.wholeRowGroup(1).getOffset()),
                     "cancelled speculation never reaches the reader");
-            assertEquals(3, harness.allocator.allocatedCount(), "row groups 0, 2 and speculated 3");
             assertEquals(harness.wholeRowGroup(1).getLength(), harness.stats().bytesDiscarded());
         }
 
@@ -428,15 +472,13 @@ class PrefetchingRangeReaderTest {
         }
 
         @Test
-        void closeReleasesCompletedSpeculation() throws Exception {
+        void closeDiscardsCompletedSpeculation() throws Exception {
             harness.request(0);
             harness.executor.runAll();
-            assertEquals(2, harness.allocator.allocatedCount());
 
             harness.reader.close();
 
-            assertEquals(1, harness.allocator.releasedCount());
-            assertEquals(harness.wholeRowGroup(1).getLength(), harness.allocator.releasedBytes());
+            assertEquals(harness.wholeRowGroup(1).getLength(), harness.stats().bytesDiscarded());
         }
 
         @Test
@@ -458,7 +500,7 @@ class PrefetchingRangeReaderTest {
 
             harness.reader.close();
             assertDoesNotThrow(harness.reader::close);
-            assertEquals(1, harness.allocator.releasedCount());
+            assertEquals(harness.wholeRowGroup(1).getLength(), harness.stats().bytesDiscarded());
         }
     }
 
@@ -517,8 +559,7 @@ class PrefetchingRangeReaderTest {
                 public void close() {
                 }
             };
-            try (PrefetchingRangeReader reader = new PrefetchingRangeReader(new VectorReader(data, executor),
-                    new ParallelReader(data, executor), failingFooter, UNLIMITED)) {
+            try (PrefetchingRangeReader reader = new PrefetchingRangeReader(new VectorReader(data, executor), failingFooter, UNLIMITED)) {
                 List<ParquetFileRange> ranges = rangesFor(geometry.get(0), allColumns(geometry.get(0)));
                 reader.readVectored(ranges, allocator);
                 executor.runAll();
@@ -541,8 +582,7 @@ class PrefetchingRangeReaderTest {
             };
             TrackingAllocator allocator = new TrackingAllocator();
             SeekableReader data = new CachedFooterProxyReader(readerOf(parquet));
-            try (PrefetchingRangeReader reader = new PrefetchingRangeReader(new VectorReader(data, executor),
-                    new ParallelReader(data, executor), data, UNLIMITED)) {
+            try (PrefetchingRangeReader reader = new PrefetchingRangeReader(new VectorReader(data, executor), data, UNLIMITED)) {
                 List<ParquetFileRange> ranges = rangesFor(geometry.get(0), allColumns(geometry.get(0)));
                 reader.readVectored(ranges, allocator);
                 // The requested reads are queued; the speculative ones will fail to be issued
@@ -600,21 +640,27 @@ class PrefetchingRangeReaderTest {
     class MemoryCap {
 
         @Test
-        void capCutsTheSpeculationAndTheTailIsStitched() throws Exception {
+        void rangesBeyondTheCapAreFetchedFresh() throws Exception {
             List<ChunkGeometry> rowGroup1 = geometry.get(1);
             long cap = rowGroup1.get(0).length() + 1;
             try (Harness capped = new Harness(cap)) {
                 capped.request(0);
                 capped.executor.runAll();
                 assertEquals(1, capped.stats().speculationsIssued());
-                assertEquals(1, capped.recording.countReadsAt(rowGroup1.get(0).start()));
 
-                List<ParquetFileRange> ranges = capped.request(1);
+                // Split at the end of the first chunk, as a small maximum allocation size does
+                ParquetFileRange whole = capped.wholeRowGroup(1);
+                int firstLength = (int) rowGroup1.get(0).length();
+                List<ParquetFileRange> ranges = List.of(
+                        new ParquetFileRange(whole.getOffset(), firstLength),
+                        new ParquetFileRange(whole.getOffset() + firstLength, whole.getLength() - firstLength));
+                capped.reader.readVectored(ranges, capped.allocator);
                 capped.executor.runAll();
 
                 assertEquals(1, capped.stats().rangesServed());
+                assertEquals(0, capped.stats().bytesDiscarded());
                 capped.assertData(ranges);
-                assertEquals(1, capped.allocator.releasedCount(), "prefix buffer released after the copy");
+                assertEquals(1, capped.recording.countReadsAt(whole.getOffset()), "prefix fetched once");
                 assertEquals(1, capped.recording.countReadsAt(rowGroup1.get(1).start()), "tail fetched once");
             }
         }
@@ -626,22 +672,6 @@ class PrefetchingRangeReaderTest {
                 capped.executor.runAll();
 
                 assertEquals(0, capped.stats().speculationsIssued());
-            }
-        }
-
-        @Test
-        void stitchedPrefixFailureIsRetriedTransparently() throws Exception {
-            List<ChunkGeometry> rowGroup1 = geometry.get(1);
-            try (Harness capped = new Harness(rowGroup1.get(0).length() + 1)) {
-                capped.recording.failOnceAt(rowGroup1.get(0).start());
-                capped.request(0);
-                capped.executor.runAll();
-
-                List<ParquetFileRange> ranges = capped.request(1);
-                capped.executor.runAll();
-
-                capped.assertData(ranges);
-                assertEquals(2, capped.recording.countReadsAt(rowGroup1.get(0).start()));
             }
         }
     }
@@ -737,6 +767,50 @@ class PrefetchingRangeReaderTest {
             assertEquals(rowGroups - 1, stats.speculationsIssued());
             assertEquals(rowGroups - 1, stats.rangesServed());
             assertEquals(1, stats.rangesFetched());
+        }
+
+        @Test
+        void configuredAllocatorBuffersAreReleased() throws IOException {
+            TrackingAllocator allocator = new TrackingAllocator();
+
+            List<Row> read = new CarpetReader.Builder<>(file, Row.class)
+                    .withAllocator(allocator)
+                    .build()
+                    .toList();
+
+            assertEquals(rows(ROW_COUNT), read);
+            assertEquals(rowGroups - 1, aggregatedStats().rangesServed());
+            assertEquals(allocator.allocatedCount(), allocator.releasedCount());
+            assertEquals(List.of(), allocator.violations());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = { 1, 3, 8, 12, 64 })
+        void speculationIsFullyUsedWithAnyMaxAllocationSize(int maxAllocationMiB) throws IOException {
+            int rowCount = 60_000;
+            int payloadLength = 600;
+            byte[] large = payloadParquet(rowCount, payloadLength, 14 * 1024 * 1024);
+            List<List<ChunkGeometry>> largeGeometry = rowGroupsOf(large);
+            assertTrue(largeGeometry.size() >= 3, "test file needs several row groups");
+            var conf = new PlainParquetConfiguration();
+            conf.setInt("parquet.read.allocation.size", maxAllocationMiB * 1024 * 1024);
+            List<PrefetchingRangeReader> readers = new ArrayList<>();
+            InputFile largeFile = inputFileOf(readerOf(large), large.length, pool,
+                    new PrefetchConfig(true, UNLIMITED), readers);
+
+            List<PayloadRow> read = new CarpetReader.Builder<>(largeFile, PayloadRow.class)
+                    .withConf(conf)
+                    .build()
+                    .toList();
+
+            assertEquals(payloadRows(rowCount, payloadLength), read);
+            long speculatedBytes = largeGeometry.stream().skip(1)
+                    .flatMap(List::stream)
+                    .mapToLong(ChunkGeometry::length)
+                    .sum();
+            Stats stats = aggregate(readers);
+            assertEquals(speculatedBytes, stats.bytesServed());
+            assertEquals(0, stats.bytesDiscarded());
         }
 
         @Test

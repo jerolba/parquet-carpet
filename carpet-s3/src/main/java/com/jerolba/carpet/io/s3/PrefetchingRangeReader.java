@@ -23,7 +23,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -31,6 +30,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
 import org.apache.parquet.bytes.ByteBufferAllocator;
+import org.apache.parquet.bytes.HeapByteBufferAllocator;
 import org.apache.parquet.io.ParquetFileRange;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,42 +44,51 @@ import com.jerolba.carpet.io.s3.Speculation.PrefetchedRange;
  * A {@link RangeReader} decorator that speculatively reads the next row group
  * while the reader decodes the current one.
  * <p>
- * parquet-java issues one {@code readVectored} call per row group, with one
- * range per run of consecutive projected column chunks, and only comes back
- * for the next row group after every record of the current one has been
- * consumed. This reader uses that window: once all ranges of a call have been
- * downloaded, it maps them to the row group and columns they cover using the
- * file footer, predicts the ranges of the following row group and issues them
- * through the delegate. When the next call arrives, ranges already prefetched
- * are served from the speculation and only the rest goes to the network.
+ * parquet-java issues one {@code readVectored} call per row group, with the
+ * ranges of each run of consecutive projected column chunks, split by its
+ * maximum allocation size, and only comes back for the next row group after
+ * every record of the current one has been consumed. This reader uses that
+ * window: once all ranges of a call have been downloaded, it maps them to the
+ * row group and columns they cover using the file footer, predicts the spans of
+ * the following row group and issues them through the delegate. When the next
+ * call arrives, ranges already prefetched are served as slices of those spans
+ * and only the rest goes to the network.
  * </p>
  * <p>
  * The reader never blocks in {@code readVectored}: an in-flight speculative
  * future is handed over as is, and parquet-java waits on it exactly as it waits
  * for a fresh read. A speculative read that fails is retried once with a fresh
  * read before the failure reaches the reader. Whatever is prefetched and not
- * requested is discarded and its memory released.
+ * requested is discarded and left to the garbage collector.
  * </p>
  * <p>
- * Thread safety: the reader thread calls {@code readVectored} and
- * {@code close}; executor threads complete downloads and run the completion
- * callback that issues the next speculation. The one outstanding speculation
- * and the closed state live in a single atomic reference, so they always change
- * together; the footer layout is decoded once under a lock. Nothing else is
- * shared mutably.
+ * Thread safety: parquet-java calls {@code readVectored} from a thread of its
+ * vectored read pool, and {@code close} from the reader thread or, after a
+ * failed read, from that pool; executor threads complete downloads and run the
+ * completion callback that issues the next speculation. The one outstanding
+ * speculation and the closed state live in a single atomic reference, so they
+ * always change together; the footer layout is decoded once under a lock.
+ * Nothing else is shared mutably.
  * </p>
  */
 class PrefetchingRangeReader extends RangeReader {
 
     private static final Logger logger = LoggerFactory.getLogger(PrefetchingRangeReader.class);
 
+    /**
+     * Speculative buffers outlive the readVectored call that triggers them, while
+     * parquet-java 1.19 passes an allocator that is only valid during one call.
+     * They are plain heap buffers reclaimed by the GC: parquet-java accepts buffers
+     * it did not allocate and vectored reads are never used with direct allocators.
+     */
+    private static final ByteBufferAllocator HEAP = HeapByteBufferAllocator.getInstance();
+
     private final VectorReader delegate;
-    private final ParallelReader parallelReader;
     private final SeekableReader footerSource;
     private final long maxBytes;
 
     /** Marks {@link #current} once the reader is closed; it is never replaced afterwards. */
-    private static final Speculation CLOSED = new Speculation(-1, null, List.of());
+    private static final Speculation CLOSED = new Speculation(-1, List.of());
 
     /** The single outstanding speculation, null if none, or {@link #CLOSED}. */
     private final AtomicReference<Speculation> current = new AtomicReference<>();
@@ -94,17 +103,12 @@ class PrefetchingRangeReader extends RangeReader {
      * @param delegate       reader that performs the physical reads on its
      *                       executor; speculation needs background downloads, so
      *                       only the vectored reader qualifies
-     * @param parallelReader reader that fills a caller-provided buffer, used to
-     *                       complete a range of which only a prefix was
-     *                       prefetched
      * @param footerSource   reader used to obtain the footer bytes, typically one
      *                       with the footer already cached
      * @param maxBytes       maximum number of bytes a speculation may hold
      */
-    PrefetchingRangeReader(VectorReader delegate, ParallelReader parallelReader, SeekableReader footerSource,
-            long maxBytes) {
+    PrefetchingRangeReader(VectorReader delegate, SeekableReader footerSource, long maxBytes) {
         this.delegate = delegate;
-        this.parallelReader = parallelReader;
         this.footerSource = footerSource;
         this.maxBytes = maxBytes;
     }
@@ -118,10 +122,6 @@ class PrefetchingRangeReader extends RangeReader {
         List<ParquetFileRange> misses = new ArrayList<>();
         if (speculation == null) {
             misses.addAll(ranges);
-        } else if (speculation.allocator() != allocator) {
-            logger.debug("Allocator changed, discarding speculation of row group {}", speculation.rowGroup());
-            discard(speculation);
-            misses.addAll(ranges);
         } else {
             for (ParquetFileRange range : ranges) {
                 CompletableFuture<ByteBuffer> served = new RangeRequest(range, allocator).serve(speculation);
@@ -132,7 +132,7 @@ class PrefetchingRangeReader extends RangeReader {
                     misses.add(range);
                 }
             }
-            // Releases only what the reader did not claim
+            // Discards only what the reader did not claim
             discard(speculation);
             logger.debug("Row group {} speculation: {} ranges served, {} fetched", speculation.rowGroup(),
                     ranges.size() - misses.size(), misses.size());
@@ -141,7 +141,7 @@ class PrefetchingRangeReader extends RangeReader {
             counters.rangesFetched(misses.size());
             delegate.readVectored(misses, allocator);
         }
-        gateAndScheduleNextSpeculation(ranges, allocator);
+        gateAndScheduleNextSpeculation(ranges);
     }
 
     @Override
@@ -193,22 +193,18 @@ class PrefetchingRangeReader extends RangeReader {
          */
         CompletableFuture<ByteBuffer> serve(Speculation speculation) {
             PrefetchedRange covering = speculation.find(p -> p.covers(offset, length));
-            if (covering != null) {
-                // Several requested ranges may share one prefetched buffer; the first claim
-                // hands the buffer over, later ones just slice it.
-                covering.claim();
-                int sliceOffset = (int) (offset - covering.offset());
-                CompletableFuture<ByteBuffer> future = covering.future();
-                if (sliceOffset != 0 || length != covering.length()) {
-                    future = future.thenApply(buffer -> buffer.slice(sliceOffset, length));
-                }
-                return withFallback(future);
+            if (covering == null) {
+                return null;
             }
-            PrefetchedRange prefix = speculation.find(p -> p.offset() == offset && p.length() < length);
-            if (prefix != null && prefix.claim()) {
-                return stitch(prefix);
+            // Several requested ranges may share one prefetched buffer; the first claim
+            // protects the buffer from being discarded, all of them just slice it.
+            covering.claim();
+            int sliceOffset = (int) (offset - covering.offset());
+            CompletableFuture<ByteBuffer> future = covering.future();
+            if (sliceOffset != 0 || length != covering.length()) {
+                future = future.thenApply(buffer -> buffer.slice(sliceOffset, length));
             }
-            return null;
+            return withFallback(future);
         }
 
         /**
@@ -225,47 +221,6 @@ class PrefetchingRangeReader extends RangeReader {
                 // An exception thrown here fails the returned future, like a failed read
                 return delegate.readSpan(allocator, offset, length, NEVER_CANCELLED);
             }).thenCompose(Function.identity());
-        }
-
-        /**
-         * Builds the requested range from a prefetched prefix plus a fresh read of
-         * the tail, both landing in a single buffer. Happens only when the
-         * speculation was cut by the memory cap.
-         */
-        private CompletableFuture<ByteBuffer> stitch(PrefetchedRange prefix) {
-            int prefixLength = prefix.length();
-            ByteBuffer buffer = allocator.allocate(length);
-            CompletableFuture<Void> tail = readIntoQuietly(offset + prefixLength,
-                    buffer.slice(prefixLength, length - prefixLength));
-            CompletableFuture<Void> head = prefix.future().handle((prefetched, failure) -> {
-                if (failure == null) {
-                    buffer.put(0, prefetched, prefetched.position(), prefixLength);
-                    allocator.release(prefetched);
-                    return CompletableFuture.<Void>completedFuture(null);
-                }
-                logger.debug("Speculative read of [{}, {}) failed, fetching again", offset, offset + prefixLength,
-                        failure);
-                return readIntoQuietly(offset, buffer.slice(0, prefixLength));
-            }).thenCompose(Function.identity());
-            return CompletableFuture.allOf(head, tail)
-                    .thenApply(v -> {
-                        buffer.position(0);
-                        buffer.limit(length);
-                        return buffer;
-                    })
-                    .exceptionally(failure -> {
-                        allocator.release(buffer);
-                        throw failure instanceof CompletionException ce ? ce : new CompletionException(failure);
-                    });
-        }
-
-    }
-
-    private CompletableFuture<Void> readIntoQuietly(long offset, ByteBuffer target) {
-        try {
-            return parallelReader.readChunked(offset, target, NEVER_CANCELLED);
-        } catch (RuntimeException e) {
-            return CompletableFuture.failedFuture(e);
         }
     }
 
@@ -287,7 +242,7 @@ class PrefetchingRangeReader extends RangeReader {
      * failure, if any.
      * </p>
      */
-    private void gateAndScheduleNextSpeculation(List<ParquetFileRange> ranges, ByteBufferAllocator allocator) {
+    private void gateAndScheduleNextSpeculation(List<ParquetFileRange> ranges) {
         List<ByteRange> requested = new ArrayList<>(ranges.size());
         List<CompletableFuture<ByteBuffer>> originals = new ArrayList<>(ranges.size());
         for (ParquetFileRange range : ranges) {
@@ -301,7 +256,7 @@ class PrefetchingRangeReader extends RangeReader {
         CompletableFuture<Void> gate = CompletableFuture.allOf(originals.toArray(new CompletableFuture[0]))
                 .handle((v, failure) -> {
                     if (failure == null) {
-                        onRowGroupComplete(requested, allocator);
+                        onRowGroupComplete(requested);
                     } else {
                         logger.debug("Row group read failed, no speculation issued", failure);
                     }
@@ -313,7 +268,7 @@ class PrefetchingRangeReader extends RangeReader {
         }
     }
 
-    private void onRowGroupComplete(List<ByteRange> requested, ByteBufferAllocator allocator) {
+    private void onRowGroupComplete(List<ByteRange> requested) {
         try {
             if (isClosed()) {
                 return;
@@ -335,7 +290,7 @@ class PrefetchingRangeReader extends RangeReader {
             if (predicted.isEmpty() || isClosed()) {
                 return;
             }
-            Speculation speculation = issue(next, predicted, allocator);
+            Speculation speculation = issue(next, predicted);
             counters.speculationIssued();
             logger.debug("Speculatively reading row group {}: {} ranges, {} bytes", next, predicted.size(),
                     speculation.totalBytes());
@@ -355,24 +310,23 @@ class PrefetchingRangeReader extends RangeReader {
     /**
      * Issues one delegate span read per predicted span, each with its own cancellation
      * flag so that discarding one span never stops another one that was handed
-     * over. Spans are already merged with the delegate's gap rule, so the
-     * speculation performs the same physical reads the reader would.
+     * over.
      */
-    private Speculation issue(int rowGroup, List<ByteRange> predicted, ByteBufferAllocator allocator) {
+    private Speculation issue(int rowGroup, List<ByteRange> predicted) {
         List<PrefetchedRange> prefetched = new ArrayList<>(predicted.size());
         try {
             for (ByteRange range : predicted) {
                 AtomicBoolean cancelled = new AtomicBoolean(false);
-                CompletableFuture<ByteBuffer> future = delegate.readSpan(allocator, range.offset(), range.length(),
+                CompletableFuture<ByteBuffer> future = delegate.readSpan(HEAP, range.offset(), range.length(),
                         cancelled::get);
                 prefetched.add(new PrefetchedRange(range.offset(), range.length(), future, cancelled));
             }
         } catch (RuntimeException | Error e) {
-            // Release the spans already issued before giving up
-            discard(new Speculation(rowGroup, allocator, prefetched));
+            // Cancel the spans already issued before giving up
+            discard(new Speculation(rowGroup, prefetched));
             throw e;
         }
-        return new Speculation(rowGroup, allocator, prefetched);
+        return new Speculation(rowGroup, prefetched);
     }
 
     private void publish(Speculation speculation) {

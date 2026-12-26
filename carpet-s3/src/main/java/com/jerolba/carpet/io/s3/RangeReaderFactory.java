@@ -23,8 +23,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Chooses the {@link RangeReader} behind a stream from its read configuration:
- * sequential reads in the calling thread when there is no executor, vectored
- * reads on the executor otherwise, decorated with the speculative prefetch of
+ * sequential reads in the thread that requests them when there is no executor,
+ * vectored reads on the executor otherwise, decorated with the speculative prefetch of
  * the next row group when it is enabled.
  */
 final class RangeReaderFactory {
@@ -41,7 +41,7 @@ final class RangeReaderFactory {
      *                     as well
      * @param executorFactory supplies the executor for vectored reads, called once
      *                        per created reader, or null for sequential reads in the
-     *                        calling thread
+     *                        thread that requests them
      * @param prefetchConfig  speculative prefetch configuration, only honoured when
      *                        an executor is available
      * @return the range reader for that configuration
@@ -61,8 +61,7 @@ final class RangeReaderFactory {
             return vectorReader;
         }
         logger.debug("Speculative prefetch enabled, max {} bytes", prefetchConfig.maxBytes());
-        ParallelReader parallelReader = new ParallelReader(cachedReader, executor);
-        return new PrefetchingRangeReader(vectorReader, parallelReader, cachedReader, prefetchConfig.maxBytes());
+        return new PrefetchingRangeReader(vectorReader, cachedReader, prefetchConfig.maxBytes());
     }
 
 }

@@ -15,6 +15,8 @@
  */
 package com.jerolba.carpet.io.s3;
 
+import static java.util.Comparator.comparingLong;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -191,53 +193,53 @@ final class ParquetFileLayout {
 
     /**
      * Resolves which row group and columns a set of requested ranges covers.
-     * Every range must be an exact concatenation of whole column chunks of the
-     * same row group, as parquet-java requests when no page filtering is
-     * applied.
+     * Each contiguous run of ranges must be an exact concatenation of whole column
+     * chunks of the same row group, as parquet-java requests when no page filtering
+     * is applied. How each run is split into ranges is irrelevant: it depends on the
+     * maximum allocation size configured in parquet-java.
      *
      * @param ranges requested ranges
      * @return the projection, or null when the ranges do not cover whole chunks of
      *         a single row group
      */
     Projection projectionOf(List<ByteRange> ranges) {
-        if (ranges.isEmpty()) {
-            return null;
-        }
+        List<ByteRange> sorted = new ArrayList<>(ranges);
+        sorted.sort(comparingLong(ByteRange::offset));
         int rowGroup = -1;
         BitSet columns = new BitSet();
-        for (ByteRange range : ranges) {
-            long position = range.offset();
-            long end = range.end();
+        long position = -1; // End of the last whole chunk walked
+        long end = -1; // End of the contiguous bytes requested so far
+        for (ByteRange range : sorted) {
+            if (range.offset() > end) {
+                if (position != end) {
+                    return null;
+                }
+                position = range.offset();
+            }
+            end = Math.max(end, range.end());
             while (position < end) {
                 Chunk chunk = chunksByOffset.get(position);
-                if (chunk == null) {
+                if (chunk == null || (rowGroup != -1 && chunk.rowGroup() != rowGroup)) {
                     return null;
                 }
-                if (rowGroup == -1) {
-                    rowGroup = chunk.rowGroup();
-                } else if (chunk.rowGroup() != rowGroup) {
-                    return null;
-                }
+                rowGroup = chunk.rowGroup();
                 columns.set(chunk.column());
                 position = chunk.end();
             }
-            if (position != end) {
-                return null;
-            }
         }
-        return rowGroup == -1 ? null : new Projection(rowGroup, columns);
+        return rowGroup == -1 || position != end ? null : new Projection(rowGroup, columns);
     }
 
     /**
-     * Predicts the spans the range reader will physically read for the given
-     * columns of a row group. Chunks whose gap is at most {@code mergeGap} bytes
-     * are merged into a single span, in file order, exactly as
-     * {@link RangeReader} merges the ranges parquet-java requests; the bytes of
-     * the gaps are downloaded too and count against {@code maxBytes}. When the
-     * total exceeds {@code maxBytes}, the prediction is cut at chunk granularity,
-     * so the last predicted span may be a prefix of the span the reader will
-     * finally request. Nothing is predicted when a column chunk is too large to
-     * be read with vectored IO.
+     * Predicts the spans that contain the given columns of a row group. Chunks
+     * whose gap is at most {@code mergeGap} bytes are merged into a single span, in
+     * file order; the bytes of the gaps are downloaded too and count against
+     * {@code maxBytes}. Spans are not split like the ranges parquet-java requests,
+     * so any split of them is contained in a span.
+     * <p>
+     * The prediction stops at the first chunk that does not fit in
+     * {@code maxBytes} or in a single buffer.
+     * </p>
      *
      * @param rowGroup index of the row group to predict
      * @param columns  column positions to include
@@ -259,14 +261,11 @@ final class ParquetFileLayout {
             if (chunk.length() <= 0) {
                 continue;
             }
-            if (chunk.length() >= Integer.MAX_VALUE) {
-                return List.of();
-            }
             boolean mergeable = currentStart >= 0 && chunk.offset() >= currentEnd
                     && chunk.offset() - currentEnd <= mergeGap
                     && (chunk.end() - currentStart) <= Integer.MAX_VALUE;
             long cost = mergeable ? chunk.end() - currentEnd : chunk.length();
-            if (cost > budget) {
+            if (cost > budget || chunk.length() > Integer.MAX_VALUE) {
                 break;
             }
             if (mergeable) {

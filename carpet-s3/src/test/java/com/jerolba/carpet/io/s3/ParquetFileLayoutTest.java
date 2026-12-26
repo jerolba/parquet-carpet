@@ -202,6 +202,66 @@ class ParquetFileLayoutTest {
         }
 
         @Test
+        void splitRangesCoveringWholeRowGroupAreCoalesced() {
+            ChunkGeometry first = geometry.get(1).get(0);
+            ChunkGeometry last = geometry.get(1).get(geometry.get(1).size() - 1);
+            long start = first.start();
+            long end = last.end();
+            long third = (end - start) / 3;
+            List<ByteRange> ranges = List.of(
+                    new ByteRange(start, (int) third),
+                    new ByteRange(start + third, (int) third),
+                    new ByteRange(start + 2 * third, (int) (end - start - 2 * third)));
+
+            Projection projection = layout.projectionOf(ranges);
+
+            assertNotNull(projection);
+            assertEquals(1, projection.rowGroup());
+            assertEquals(columns(allColumns(geometry.get(1))), projection.columns());
+        }
+
+        @Test
+        void overlappingRangesAreCoalesced() {
+            ChunkGeometry chunk = geometry.get(2).get(0);
+            List<ByteRange> ranges = List.of(
+                    new ByteRange(chunk.start(), (int) chunk.length()),
+                    new ByteRange(chunk.start() + 1, (int) chunk.length() - 1));
+
+            Projection projection = layout.projectionOf(ranges);
+
+            assertNotNull(projection);
+            assertEquals(2, projection.rowGroup());
+            assertEquals(columns(0), projection.columns());
+        }
+
+        @Test
+        void splitRangesAcrossSeparatePartsAreAccepted() {
+            List<ChunkGeometry> rowGroup = geometry.get(2);
+            ChunkGeometry first = rowGroup.get(0);
+            ChunkGeometry third = rowGroup.get(2);
+            List<ByteRange> ranges = List.of(
+                    new ByteRange(first.start(), (int) (first.length() / 2)),
+                    new ByteRange(first.start() + first.length() / 2,
+                            (int) (first.length() - first.length() / 2)),
+                    new ByteRange(third.start(), (int) third.length()));
+
+            Projection projection = layout.projectionOf(ranges);
+
+            assertNotNull(projection);
+            assertEquals(2, projection.rowGroup());
+            assertEquals(columns(0, 2), projection.columns());
+        }
+
+        @Test
+        void splitRangeEndingMidChunkIsRejected() {
+            ChunkGeometry chunk = geometry.get(0).get(0);
+            List<ByteRange> ranges = List.of(
+                    new ByteRange(chunk.start(), (int) chunk.length() / 2));
+
+            assertNull(layout.projectionOf(ranges));
+        }
+
+        @Test
         void rangesFromDifferentRowGroupsAreRejected() {
             List<ByteRange> ranges = List.of(
                     toByteRanges(rangesFor(geometry.get(0), 0)).get(0),
@@ -287,38 +347,63 @@ class ParquetFileLayoutTest {
         }
 
         @Test
+        void largePartIsPredictedAsASingleSpan() throws IOException {
+            int partLength = 20 * 1024 * 1024 + 100;
+            ParquetFileLayout fromMeta = ParquetFileLayout.of(metadata(
+                    rowGroup(chunk(100, 0, partLength))));
+
+            List<ByteRange> predicted = fromMeta.predict(0, columns(0), Long.MAX_VALUE, NO_GAP);
+
+            assertEquals(List.of(new ByteRange(100, partLength)), predicted);
+        }
+
+        @Test
+        void budgetCutInsideAPartStopsAtAChunkBoundary() throws IOException {
+            int chunkLength = 7 * 1024 * 1024;
+            ParquetFileLayout fromMeta = ParquetFileLayout.of(metadata(
+                    rowGroup(
+                            chunk(100, 0, chunkLength),
+                            chunk(100 + chunkLength, 0, chunkLength),
+                            chunk(100 + 2L * chunkLength, 0, 4 * 1024 * 1024))));
+
+            List<ByteRange> predicted = fromMeta.predict(0, columns(0, 1, 2), chunkLength, NO_GAP);
+
+            assertEquals(List.of(new ByteRange(100, chunkLength)), predicted);
+        }
+
+        @Test
         void columnBeyondRowGroupPredictsNothing() {
             assertTrue(layout.predict(1, columns(0, 99), Long.MAX_VALUE, GAP).isEmpty());
         }
     }
 
+    private static ColumnChunk chunk(long dataPageOffset, long dictionaryPageOffset, long size) {
+        ColumnMetaData meta = new ColumnMetaData();
+        meta.setData_page_offset(dataPageOffset);
+        if (dictionaryPageOffset > 0) {
+            meta.setDictionary_page_offset(dictionaryPageOffset);
+        }
+        meta.setTotal_compressed_size(size);
+        ColumnChunk chunk = new ColumnChunk();
+        chunk.setFile_offset(dataPageOffset);
+        chunk.setMeta_data(meta);
+        return chunk;
+    }
+
+    private static FileMetaData metadata(RowGroup... rowGroups) {
+        FileMetaData metadata = new FileMetaData();
+        metadata.setRow_groups(Arrays.asList(rowGroups));
+        return metadata;
+    }
+
+    private static RowGroup rowGroup(ColumnChunk... chunks) {
+        RowGroup rowGroup = new RowGroup();
+        rowGroup.setColumns(Arrays.asList(chunks));
+        return rowGroup;
+    }
+
     @Nested
     class FromMetadata {
-
-        private ColumnChunk chunk(long dataPageOffset, long dictionaryPageOffset, long size) {
-            ColumnMetaData meta = new ColumnMetaData();
-            meta.setData_page_offset(dataPageOffset);
-            if (dictionaryPageOffset > 0) {
-                meta.setDictionary_page_offset(dictionaryPageOffset);
-            }
-            meta.setTotal_compressed_size(size);
-            ColumnChunk chunk = new ColumnChunk();
-            chunk.setFile_offset(dataPageOffset);
-            chunk.setMeta_data(meta);
-            return chunk;
-        }
-
-        private FileMetaData metadata(RowGroup... rowGroups) {
-            FileMetaData metadata = new FileMetaData();
-            metadata.setRow_groups(Arrays.asList(rowGroups));
-            return metadata;
-        }
-
-        private RowGroup rowGroup(ColumnChunk... chunks) {
-            RowGroup rowGroup = new RowGroup();
-            rowGroup.setColumns(Arrays.asList(chunks));
-            return rowGroup;
-        }
 
         @Test
         void dictionaryPageBeforeDataPageStartsTheChunk() throws IOException {
@@ -343,13 +428,16 @@ class ParquetFileLayoutTest {
         }
 
         @Test
-        void rowGroupWithAChunkTooLargeForVectoredIoIsNotPredicted() throws IOException {
+        void chunkThatDoesNotFitInABufferStopsThePrediction() throws IOException {
             long huge = 3L * 1024 * 1024 * 1024;
             ParquetFileLayout fromMeta = ParquetFileLayout.of(metadata(
                     rowGroup(chunk(4, 0, 100)),
                     rowGroup(chunk(104, 0, 100), chunk(204, 0, huge), chunk(204 + huge, 0, 100))));
 
-            assertTrue(fromMeta.predict(1, columns(0, 1, 2), Long.MAX_VALUE, RangeReader.RANGE_GAP).isEmpty());
+            List<ByteRange> predicted = fromMeta.predict(1, columns(0, 1, 2), Long.MAX_VALUE,
+                    RangeReader.RANGE_GAP);
+
+            assertEquals(List.of(new ByteRange(104, 100)), predicted);
         }
 
         @Test
