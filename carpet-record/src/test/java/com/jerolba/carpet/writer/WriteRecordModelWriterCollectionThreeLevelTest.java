@@ -456,13 +456,13 @@ class WriteRecordModelWriterCollectionThreeLevelTest {
             List<GenericRecord> values = (List<GenericRecord>) avroRecord.get("values");
             assertEquals(2, values.size());
 
-            GenericRecord var1 = (GenericRecord) values.get(0).get("element");
+            GenericRecord var1 = values.get(0);
             Variant readVariant1 = new Variant(
                     (ByteBuffer) var1.get("value"),
                     (ByteBuffer) var1.get("metadata"));
             assertMatchesVariantWithNestedFields(readVariant1);
 
-            GenericRecord var2 = (GenericRecord) values.get(1).get("element");
+            GenericRecord var2 = values.get(1);
             Variant readVariant2 = new Variant(
                     (ByteBuffer) var2.get("value"),
                     (ByteBuffer) var2.get("metadata"));
