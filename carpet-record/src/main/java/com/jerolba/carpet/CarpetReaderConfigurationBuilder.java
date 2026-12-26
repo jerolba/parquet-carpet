@@ -24,6 +24,7 @@ import org.apache.parquet.conf.ParquetConfiguration;
 import org.apache.parquet.crypto.FileDecryptionProperties;
 import org.apache.parquet.filter2.compat.FilterCompat.Filter;
 import org.apache.parquet.hadoop.ParquetReader;
+import org.apache.parquet.hadoop.VectoredReadExecutor;
 import org.apache.parquet.io.InputFile;
 
 import com.jerolba.carpet.io.FileSystemInputFile;
@@ -196,6 +197,28 @@ public abstract class CarpetReaderConfigurationBuilder<T, SELF extends CarpetRea
 
     public SELF withAllocator(ByteBufferAllocator allocator) {
         this.builder.withAllocator(allocator);
+        return self();
+    }
+
+    /**
+     * Sets the executor parquet-java uses to coordinate vectored reads, instead of
+     * its default pool, shared by all the readers of the JVM and limited to 64
+     * concurrent reads. Only input files that support vectored reads use it.
+     *
+     * Reuse the same instance in all the readers that must share the concurrency
+     * limit. The underlying executor is never shut down by the reader, and it must
+     * not be the one that performs the reads of the input file, because its workers
+     * would wait for tasks queued behind them.
+     *
+     * Calling to {@link #withConf(ParquetConfiguration)} resets this option:
+     * configure it afterwards.
+     *
+     * @param executor the executor for vectored reads, or null to use the default
+     *                 pool
+     * @return Carpet Reader Builder
+     */
+    public SELF withVectoredReadExecutor(VectoredReadExecutor executor) {
+        this.builder.withVectoredReadExecutor(executor);
         return self();
     }
 

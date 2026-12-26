@@ -186,6 +186,24 @@ S3InputFile inputFile = S3InputFile.builder("s3://bucket/path/to/data.parquet")
 !!! note
     `concurrency` and `executor` are mutually exclusive — use one or the other.
 
+In addition to the executor that downloads the data, parquet-java coordinates each parallel read of a row group from its own thread pool. By default, this pool is shared by all the readers of the JVM and allows 64 concurrent row group reads. If you read more files at the same time, increase the limit with the `parquet.hadoop.vectored.io.threads` system property, or provide your own executor to the reader:
+
+```java
+VectoredReadExecutor vectoredReads = new VectoredReadExecutor(Executors.newFixedThreadPool(100), 100);
+
+CarpetReader<MyRecord> reader = new CarpetReader.Builder<>(inputFile, MyRecord.class)
+    .withVectoredReadExecutor(vectoredReads)
+    .build();
+```
+
+Reuse the same `VectoredReadExecutor` instance in all the readers that must share the limit. Its executor is not shut down by the reader.
+
+!!! warning
+    Do not pass the same executor to `VectoredReadExecutor` and to `S3InputFile`. parquet-java keeps a thread busy until the S3 downloads of the row group finish, so all the threads can end up waiting for downloads queued behind them.
+
+!!! warning
+    parquet-java waits up to 300 seconds for all the data of a row group. With large row groups and slow connections, avoid reading with a concurrency of 1.
+
 Speculative downloading (prefetching) is enabled by default. If it is unnecessary for your use case (e.g., heavy row group pruning renders prefetching ineffective or increases memory usage), you can disable it via the builder or the `carpet.s3.prefetch.enabled` system property:
 
 ```java

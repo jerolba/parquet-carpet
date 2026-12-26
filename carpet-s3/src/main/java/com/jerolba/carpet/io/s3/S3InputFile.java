@@ -257,6 +257,11 @@ public interface S3InputFile extends InputFile {
          * Sets a custom executor for vectored read operations. Mutually exclusive with
          * {@link #concurrency(int)}. The executor is shared by all streams opened from
          * the file and is never shut down by Carpet: its lifecycle is up to the caller.
+         * <p>
+         * Do not use here the executor wrapped by a parquet-java
+         * {@code VectoredReadExecutor}: parquet-java keeps one of its workers busy until
+         * the S3 reads it waits for finish. With a bounded pool, all the workers can end
+         * up waiting for S3 reads queued behind them, until the read times out.
          *
          * @param executor the executor to use
          * @return this builder
